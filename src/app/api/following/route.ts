@@ -12,7 +12,9 @@ export async function GET(req: Request) {
   } catch {
     return NextResponse.json({ error: "bad list" }, { status: 400 });
   }
-  items = (Array.isArray(items) ? items : []).slice(0, 20);
+  items = (Array.isArray(items) ? items : [])
+    .filter((f) => f && typeof f === "object" && typeof f.kind === "string" && typeof f.key === "string" && f.key.length <= 80)
+    .slice(0, 20);
   const out = await Promise.all(
     items.map(async (f): Promise<{ kind: string; key: string; stories: Story[] }> => {
       const base = { windowHours: 72, limit: 4 };

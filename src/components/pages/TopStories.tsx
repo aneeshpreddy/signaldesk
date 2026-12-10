@@ -57,6 +57,7 @@ export default async function TopStories() {
   return (
     <main className="mx-auto max-w-[1240px] px-4">
       <div className="pt-5"><Breadcrumbs items={[{ label: "Top Stories" }]} /></div>
+      <h1 className="sr-only">Top Stories</h1>
       {/* Ribbon: trending topics (market prices are in the ticker above) */}
       <div className="border-b border-line py-2.5">
         <TopicChips topics={trending} />

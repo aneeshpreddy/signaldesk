@@ -72,7 +72,8 @@ export function parseFeed(xml: string, feed: FeedSource): RawItem[] {
   for (const it of rssItems) {
     let title = stripHtml(decodeEntities(text(it.title)));
     const link = text(it.link) || text(it.guid);
-    if (!title || !link) continue;
+    // Only absolute http(s) links: never let a feed inject javascript: or data: URLs into our pages.
+    if (!title || !link || !/^https?:\/\//i.test(link.trim())) continue;
     let sourceName = feed.name;
     if (feed.connector === "gnews") {
       // Google News: "Headline - Publisher" plus <source url="...">Publisher</source>
@@ -102,7 +103,8 @@ export function parseFeed(xml: string, feed: FeedSource): RawItem[] {
   for (const e of atomEntries) {
     const title = stripHtml(decodeEntities(text(e.title)));
     const link = atomLink(e.link);
-    if (!title || !link) continue;
+    // Only absolute http(s) links: never let a feed inject javascript: or data: URLs into our pages.
+    if (!title || !link || !/^https?:\/\//i.test(link.trim())) continue;
     out.push({
       uid: canonicalUrl(link),
       kind: "press",

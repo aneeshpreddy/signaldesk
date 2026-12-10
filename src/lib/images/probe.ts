@@ -17,6 +17,28 @@ export interface ProbeResult {
   transient?: boolean;
 }
 
+/**
+ * Only fetch public web addresses. Image and page URLs come from third-party feeds, so refuse
+ * loopback, private, link-local and internal hostnames (a cheap SSRF guard; DNS is not resolved,
+ * and only image dimensions are ever kept from a response).
+ */
+export function isPublicHttpUrl(raw: string): boolean {
+  let u: URL;
+  try { u = new URL(raw); } catch { return false; }
+  if (u.protocol !== "https:" && u.protocol !== "http:") return false;
+  if (u.username || u.password) return false;
+  const h = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (!h.includes(".") || /(^|\.)(localhost|local|internal|lan|home|corp)$/.test(h)) return false;
+  const v4 = h.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    if (a === 0 || a === 10 || a === 127 || a >= 224 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) ||
+        (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127)) return false;
+  }
+  if (h.includes(":") && (h === "::1" || h.startsWith("fc") || h.startsWith("fd") || h.startsWith("fe80") || h.startsWith("::ffff:"))) return false;
+  return true;
+}
+
 export const PROBE_UA =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131 Safari/537.36 SignalDeskBot/1.0 (+https://signaldesk-beryl-seven.vercel.app/about)";
 
@@ -80,6 +102,10 @@ export async function probeImage(url: string, timeoutMs = 7000): Promise<ProbeRe
   const fail = (status: number, contentType: string, error: string, transient = false): ProbeResult => ({
     ok: false, status, contentType, format: null, width: null, height: null, ms: Date.now() - t0, error, transient,
   });
+  if (!isPublicHttpUrl(url)) {
+    clearTimeout(timer);
+    return fail(0, "", "not a public URL");
+  }
   try {
     const r = await fetch(url, {
       signal: ac.signal,

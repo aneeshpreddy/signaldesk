@@ -279,3 +279,10 @@ create table if not exists market_providers (
 );
 -- Venue open/closed flag as reported by the provider (Twelve Data is_market_open); null when unknown.
 alter table market_quotes add column if not exists market_open boolean;
+
+-- Failed admin sign-ins, for rate limiting (rows older than a day are pruned on the next failure).
+create table if not exists admin_login_failures (
+  ip  text not null,
+  at  timestamptz not null default now()
+);
+create index if not exists admin_login_failures_ip_at on admin_login_failures (ip, at);

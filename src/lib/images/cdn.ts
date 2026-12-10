@@ -56,7 +56,10 @@ const RULES: { test: (u: URL) => boolean; load: Loader }[] = [
   // Bluesky: two renditions (1000 px thumbnail, full size).
   {
     test: (u) => u.hostname === "cdn.bsky.app" && /\/img\/feed_(thumbnail|fullsize)\//.test(u.pathname),
-    load: ({ src, width }) => src.replace(/\/img\/feed_(thumbnail|fullsize)\//, `/img/${width <= 1000 ? "feed_thumbnail" : "feed_fullsize"}/`),
+    // Size by rendition, and ask for WebP explicitly ("@webp"; the CDN's default is also WebP, so
+    // the bytes are the same, but the URL then always reflects the requested rendition).
+    load: ({ src, width }) =>
+      src.replace(/\/img\/feed_(thumbnail|fullsize)\//, `/img/${width <= 1000 ? "feed_thumbnail" : "feed_fullsize"}/`).replace(/(@[a-z]+)?$/, "@webp"),
   },
   // Unsplash (imgix; officially supported params, ixid kept).
   {

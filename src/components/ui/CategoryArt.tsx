@@ -45,7 +45,8 @@ const W = 400;
 const H = 240;
 const f = (n: number) => Math.round(n * 10) / 10;
 
-function Geopolitics({ r }: { r: () => number }) {
+function Geopolitics({ s }: { s: number }) {
+  const r = rng(s);
   const cx = 250 + r() * 70, cy = 120 + r() * 50, R = 150 + r() * 30;
   const lats = [-0.66, -0.33, 0, 0.33, 0.66];
   const pts = Array.from({ length: 3 }, () => [40 + r() * 320, 40 + r() * 160]);
@@ -76,7 +77,8 @@ function walk(r: () => number, n: number, lo: number, hi: number) {
   });
 }
 
-function Markets({ r }: { r: () => number }) {
+function Markets({ s }: { s: number }) {
+  const r = rng(s);
   const n = 16;
   const ys = walk(r, n + 1, 50, 190);
   const step = (W - 40) / n;
@@ -100,7 +102,8 @@ function Markets({ r }: { r: () => number }) {
   );
 }
 
-function Economy({ r }: { r: () => number }) {
+function Economy({ s }: { s: number }) {
+  const r = rng(s);
   const n = 14;
   const hs = walk(r, n, 40, 170);
   const bw = (W - 60) / n;
@@ -118,7 +121,8 @@ function Economy({ r }: { r: () => number }) {
   );
 }
 
-function Technology({ r }: { r: () => number }) {
+function Technology({ s }: { s: number }) {
+  const r = rng(s);
   const cx = 230 + r() * 80, cy = 90 + r() * 60;
   const traces = Array.from({ length: 7 }, (_, i) => {
     const y0 = 20 + i * 32 + r() * 10;
@@ -139,7 +143,8 @@ function Technology({ r }: { r: () => number }) {
   );
 }
 
-function Business({ r }: { r: () => number }) {
+function Business({ s }: { s: number }) {
+  const r = rng(s);
   let x = 10;
   const blocks: { x: number; w: number; h: number }[] = [];
   while (x < W - 10) {
@@ -163,7 +168,8 @@ function Business({ r }: { r: () => number }) {
   );
 }
 
-function India({ r }: { r: () => number }) {
+function India({ s }: { s: number }) {
+  const r = rng(s);
   const cx = 120 + r() * 160, cy = 175;
   return (
     <g fill="none">
@@ -181,7 +187,8 @@ function India({ r }: { r: () => number }) {
   );
 }
 
-function Science({ r }: { r: () => number }) {
+function Science({ s }: { s: number }) {
+  const r = rng(s);
   const waves = [0, 1, 2, 3].map((k) => {
     const amp = 18 + r() * 30, ph = r() * Math.PI * 2, per = 140 + r() * 80, y0 = 70 + k * 34;
     return Array.from({ length: 41 }, (_, i) => {
@@ -199,7 +206,7 @@ function Science({ r }: { r: () => number }) {
   );
 }
 
-const MOTIF: Record<ArtDesk, (p: { r: () => number }) => React.ReactNode> = {
+const MOTIF: Record<ArtDesk, (p: { s: number }) => React.ReactNode> = {
   geopolitics: Geopolitics, markets: Markets, economy: Economy, technology: Technology,
   business: Business, india: India, science: Science,
 };
@@ -220,7 +227,9 @@ export default function CategoryArt({
   return (
     <div aria-hidden className="absolute inset-0 bg-sunk overflow-hidden" data-art={d}>
       <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="xMidYMid slice" className="absolute inset-0 h-full w-full">
-        <Motif r={rng(seed + d.length * 7919)} />
+        {/* The motif builds its own generator from the seed, so every render (including React's
+            development double render) draws the same shapes on server and client. */}
+        <Motif s={seed + d.length * 7919} />
       </svg>
       {!compact && (
         <>

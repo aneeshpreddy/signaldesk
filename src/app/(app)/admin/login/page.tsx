@@ -17,7 +17,11 @@ export default async function Login({ searchParams }: { searchParams: Promise<{ 
             className="mt-1 w-full bg-card border border-line rounded-lg px-3 py-2 outline-none focus:border-ink-2"
           />
         </label>
-        {error && <p className="text-sm text-bad">Wrong password.</p>}
+        {error && (
+          <p className="text-sm text-bad">
+            {error === "locked" ? "Too many failed attempts. Try again in 15 minutes." : "Wrong password."}
+          </p>
+        )}
         <button className="w-full px-3 py-2 rounded-lg bg-ink text-paper">Sign in</button>
       </form>
     </main>

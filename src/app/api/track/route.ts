@@ -53,7 +53,8 @@ export async function POST(req: Request) {
     device: dev,
     country,
     is_new: body.n === true,
-    meta: e.meta && typeof e.meta === "object" ? e.meta : null,
+    // Small, flat client metadata only; anything larger is dropped rather than stored.
+    meta: e.meta && typeof e.meta === "object" && JSON.stringify(e.meta).length <= 1000 ? e.meta : null,
   }));
 
   await db().query(

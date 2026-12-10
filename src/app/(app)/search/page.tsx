@@ -134,9 +134,9 @@ export default async function Search({ searchParams }: { searchParams: Promise<S
         </div>
       ) : (
         <div className="grid md:grid-cols-2 md:gap-x-8">
-          {stories.map((s) => (
+          {stories.map((s, i) => (
             <div key={s.id} className="py-5 border-b border-line">
-              <StandardCard s={s} from="search" />
+              <StandardCard s={s} from="search" priority={i < 6 && !!s.image && stories.slice(0, i).filter((x) => x.image).length < 2} />
             </div>
           ))}
         </div>

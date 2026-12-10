@@ -20,6 +20,23 @@ const nextConfig: NextConfig = {
       },
     },
   },
+  // Baseline security headers for every response. No full Content-Security-Policy: story photos are
+  // hotlinked from many publisher CDNs and the theme is set by a small inline script before paint,
+  // so a strict policy would need nonces on every dynamic page; frame-ancestors still blocks framing.
+  async headers() {
+    return [
+      {
+        source: "/:path*",
+        headers: [
+          { key: "X-Content-Type-Options", value: "nosniff" },
+          { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+          { key: "X-Frame-Options", value: "DENY" },
+          { key: "Content-Security-Policy", value: "frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'" },
+          { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=(), payment=(), usb=()" },
+        ],
+      },
+    ];
+  },
   // The live feed moved from "/" to "/latest" when "/" became the introduction page. Old filtered
   // links ("/?s=markets", "/?topic=Oil", "/?q=…") keep working: query values pass through.
   // Phase 2: coverage areas became desk pages, so "/latest?s=markets" goes to "/markets".

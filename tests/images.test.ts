@@ -83,3 +83,11 @@ test("CDN loaders request sized renditions from the image's own host; unknown ho
   assert.equal(loaderFor("https://d32r1sh890xpii.cloudfront.net/news/1200x675/a.jpg"), null);
   assert.equal(upgradeBluesky("https://cdn.bsky.app/img/feed_thumbnail/plain/did:plc:x/bafk"), "https://cdn.bsky.app/img/feed_fullsize/plain/did:plc:x/bafk");
 });
+
+test("isPublicHttpUrl refuses internal and non-http addresses", async () => {
+  const { isPublicHttpUrl } = await import("../src/lib/images/probe");
+  for (const u of ["https://ichef.bbci.co.uk/a.jpg", "http://example.com/x.png", "https://1.2.3.4/a.jpg"]) assert.equal(isPublicHttpUrl(u), true, u);
+  for (const u of ["http://localhost/a", "http://127.0.0.1/a", "http://169.254.169.254/latest", "http://10.0.0.5/x", "http://192.168.1.1/",
+    "http://172.20.1.1/", "http://[::1]/", "file:///etc/passwd", "javascript:alert(1)", "http://intranet/", "http://db.internal/x", "https://u:p@example.com/"])
+    assert.equal(isPublicHttpUrl(u), false, u);
+});

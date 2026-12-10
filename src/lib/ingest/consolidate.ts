@@ -1,16 +1,21 @@
 import { PIPELINE } from "../config";
 import { db } from "../db";
 import { cosine, generateJson, normalize, type LlmStats } from "../gemini";
+import { jaccard, tokens } from "../tokens";
 
 // Story consolidation. Clustering assigns each new report to the nearest story at the time it
 // arrives, so two stories about one event can be born in different runs before either centroid
 // settles (e.g. five separate "Nvidia cuts Huang's pay to $1" stories). Each run:
-//   1. finds pairs of active stories whose centroids are very close,
+//   1. finds pairs of active stories whose centroids are very close or, when either story has no
+//      embedding (created while the embedding quota was exhausted), whose headlines share most words,
 //   2. asks the LLM whether each pair is the same development (headline + summary),
 //   3. merges confirmed pairs into the larger story (union-find, so chains collapse),
 //      marks the absorbed story merged_into=<root> (old links redirect) and re-queues the
 //      root for a fresh summary over all of its reports.
 // Pairs already judged are remembered in cluster_pair_checks.
+
+/** Headline word overlap that makes a pair worth asking about when embeddings are missing. */
+export const LEXICAL_MIN = 0.35;
 
 const round = (v: number[]) => v.map((x) => Math.round(x * 1e4) / 1e4);
 
@@ -26,18 +31,26 @@ export async function consolidate(
       coalesce(c.headline, (select title from items where cluster_id = c.id order by published_at limit 1)) as headline,
       coalesce(c.summary, '') as summary
     from clusters c
-    where c.relevant and c.triaged and c.merged_into is null and c.centroid is not null
+    where c.relevant and c.triaged and c.merged_into is null
       and c.last_item_at > now() - make_interval(hours => ${PIPELINE.clusterWindowHours})`) as {
-    id: string; centroid: number[]; item_count: number; desk: string; headline: string; summary: string;
+    id: string; centroid: number[] | null; item_count: number; desk: string; headline: string; summary: string;
   }[];
   if (rows.length < 2) return { checked: 0, merged: 0 };
 
-  const C = rows.map((r) => r.centroid.map(Number));
+  const C = rows.map((r) => r.centroid?.map(Number) ?? null);
+  const T = rows.map((r) => new Set(tokens(r.headline ?? "")));
+  // Embedding pairs rank first (sim 0.92–1); lexical pairs follow, ranked by word overlap.
   const cands: { i: number; j: number; sim: number }[] = [];
   for (let i = 0; i < rows.length; i++)
     for (let j = i + 1; j < rows.length; j++) {
-      const sim = cosine(C[i], C[j]);
-      if (sim >= PIPELINE.consolidateMin) cands.push({ i, j, sim });
+      const ci = C[i], cj = C[j];
+      if (ci && cj) {
+        const sim = cosine(ci, cj);
+        if (sim >= PIPELINE.consolidateMin) cands.push({ i, j, sim });
+      } else {
+        const lex = jaccard(T[i], T[j]);
+        if (lex >= LEXICAL_MIN) cands.push({ i, j, sim: lex - 1 });
+      }
     }
   if (!cands.length) return { checked: 0, merged: 0 };
 
@@ -113,10 +126,10 @@ export async function consolidate(
   for (const [root, members] of groups) {
     const rootId = Number(rows[root].id);
     const dropIds = members.map((m) => Number(rows[m].id));
-    // Weighted centroid of the merged story.
-    const all = [root, ...members];
+    // Weighted centroid of the merged story, over the members that have one.
+    const all = [root, ...members].filter((k) => C[k]);
     const total = all.reduce((n, k) => n + rows[k].item_count, 0) || 1;
-    const centroid = normalize(C[root].map((_, d) => all.reduce((s, k) => s + C[k][d] * rows[k].item_count, 0) / total));
+    const centroid = all.length ? normalize(C[all[0]]!.map((_, d) => all.reduce((s, k) => s + C[k]![d] * rows[k].item_count, 0) / total)) : null;
     await sql`update items set cluster_id = ${rootId} where cluster_id = any(${dropIds}::bigint[])`;
     await sql.query(
       `update clusters set merged_into = $1, relevant = false, needs_summary = false where id = any($2::bigint[])`,
@@ -124,10 +137,12 @@ export async function consolidate(
     );
     // Earlier merges that pointed at a now-absorbed story follow it to the new root.
     await sql.query(`update clusters set merged_into = $1 where merged_into = any($2::bigint[])`, [rootId, dropIds]);
-    await sql.query(
-      `update clusters set centroid = array(select jsonb_array_elements_text($2::jsonb)::real), needs_summary = true where id = $1`,
-      [rootId, JSON.stringify(round(centroid))],
-    );
+    if (centroid)
+      await sql.query(
+        `update clusters set centroid = array(select jsonb_array_elements_text($2::jsonb)::real), needs_summary = true where id = $1`,
+        [rootId, JSON.stringify(round(centroid))],
+      );
+    else await sql`update clusters set needs_summary = true where id = ${rootId}`;
     await refresh([rootId]);
     merged += dropIds.length;
   }

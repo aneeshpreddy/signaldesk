@@ -70,11 +70,12 @@ export function HeroStory({ s }: { s: Story }) {
 }
 
 /** B. Feature: image on top, headline, summary, impact. Used for the strongest stories below the hero. */
-export function FeatureCard({ s, from = "feature" }: { s: Story; from?: string }) {
+/** `priority`: the card's image is likely the largest thing above the fold, so load it eagerly. */
+export function FeatureCard({ s, from = "feature", priority = false }: { s: Story; from?: string; priority?: boolean }) {
   return (
     <article className="min-w-0">
       <Link href={storyHref(s)} data-ev="open_story" data-story={s.id} data-from={from} tabIndex={-1} aria-hidden className="block">
-        <CoverImage image={s.image} category={s.category} desk={s.primary_node} seed={s.id} ratio="16/9" sizes="(min-width: 1024px) 420px, 100vw" />
+        <CoverImage image={s.image} category={s.category} desk={s.primary_node} seed={s.id} ratio="16/9" priority={priority} sizes="(min-width: 1024px) 420px, 100vw" />
       </Link>
       <div className="mt-3">
         <Kicker s={s} />
@@ -93,7 +94,7 @@ export function FeatureCard({ s, from = "feature" }: { s: Story; from?: string }
 }
 
 /** C. Standard: text-led, optional small image to the right. Varies rhythm in grids. */
-export function StandardCard({ s, from = "grid", image = true }: { s: Story; from?: string; image?: boolean }) {
+export function StandardCard({ s, from = "grid", image = true, priority = false }: { s: Story; from?: string; image?: boolean; priority?: boolean }) {
   const withImg = image && s.image;
   return (
     <article className={`min-w-0 grid gap-4 ${withImg ? "grid-cols-[minmax(0,1fr)_112px] sm:grid-cols-[minmax(0,1fr)_148px]" : ""}`}>
@@ -110,7 +111,7 @@ export function StandardCard({ s, from = "grid", image = true }: { s: Story; fro
       </div>
       {withImg && (
         <Link href={storyHref(s)} data-ev="open_story" data-story={s.id} data-from={from} tabIndex={-1} aria-hidden className="block self-start">
-          <CoverImage image={s.image} category={s.category} desk={s.primary_node} seed={s.id} ratio="4/3" compact sizes="148px" />
+          <CoverImage image={s.image} category={s.category} desk={s.primary_node} seed={s.id} ratio="4/3" compact priority={priority} sizes="148px" />
         </Link>
       )}
     </article>

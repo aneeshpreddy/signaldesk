@@ -135,7 +135,7 @@ async function FilteredView({ sp, root }: { sp: SP; root: boolean }) {
           ) : (
             <>
               <div className="pb-8 border-b border-line">
-                <FeatureCard s={lead} from="results-lead" />
+                <FeatureCard s={lead} from="results-lead" priority />
               </div>
               <div className="grid md:grid-cols-2 md:gap-x-8">
                 {rest.map((s) => (

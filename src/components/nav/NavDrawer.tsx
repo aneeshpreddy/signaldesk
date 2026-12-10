@@ -31,7 +31,12 @@ export default function NavDrawer({ counts }: { counts: Record<string, number> }
 
   useEffect(() => {
     const onOpen = () => {
-      opener.current = document.activeElement;
+      // Safari does not focus a clicked button, so fall back to the visible menu button.
+      const active = document.activeElement;
+      opener.current =
+        active && active !== document.body
+          ? active
+          : [...document.querySelectorAll<HTMLElement>('[aria-label="Open navigation"]')].find((b) => b.offsetParent) ?? null;
       setOpen(true);
     };
     window.addEventListener("sd:open-nav", onOpen);

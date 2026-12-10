@@ -1,5 +1,5 @@
 import { cleanImageUrl, decodeAttr } from "../sources/types";
-import { PROBE_UA } from "./probe";
+import { isPublicHttpUrl, PROBE_UA } from "./probe";
 
 // Read an article page's own image metadata: og:image, twitter:image, JSON-LD NewsArticle.image and
 // <link rel="image_src">. This is the metadata publishers add precisely so that links to their
@@ -154,6 +154,7 @@ export function imagesFromHtml(html: string, pageUrl: string): PageImage[] {
 export async function pageImages(pageUrl: string, timeoutMs = 8000): Promise<PageResult> {
   let u: URL;
   try { u = new URL(pageUrl); } catch { return { ok: false, images: [], error: "bad url" }; }
+  if (!isPublicHttpUrl(pageUrl)) return { ok: false, images: [], error: "not a public URL" };
   if (/\.(pdf|jpe?g|png|gif|webp|mp4|zip)$/i.test(u.pathname)) return { ok: false, images: [], error: "not an article page" };
   const robots = await robotsFor(u.origin);
   if (robots === "unreachable") return { ok: false, images: [], error: "robots.txt unreachable", transient: true };
