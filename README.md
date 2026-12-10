@@ -4,6 +4,8 @@ A live news desk for **Geopolitics & Markets** (US–Iran–Iraq, sanctions, ban
 Every 15 minutes it pulls from X, Bluesky, publisher RSS feeds and Google News, merges duplicate coverage into one
 story, and writes a short neutral brief with links back to every original post and article.
 
+**Live:** https://signaldesk-beryl-seven.vercel.app
+
 - `/`: the public site. No sign-in.
 - `/story/:id`: a story with its timeline and every source.
 - `/admin`: analytics and pipeline health (password protected).
