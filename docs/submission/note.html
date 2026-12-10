@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SignalDesk submission note</title>
+<meta name="claude:search" content="A one-page submission note for SignalDesk, a live news website. It lists the live site, admin dashboard and repository links, then summarises what was built, the design and technical trade-offs, how AI tools were used, and what remains rough. Set like a short journal article with a small pipeline diagram.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Spectral:wght@500;600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a document reviewers scan in two minutes; conclusion and links first
+   IDEA a one-page journal article: title, abstract, a figure, then tight sections
+   PICTURE the pipeline as a strip of four stations, sources to site
+   COLOUR white, ink #14110f, ultramarine #1d2bd8 for links and the strip; night #0d0e18
+   TYPE Spectral 500 for headings + Inter for text
+   LAYOUT links grid under the title, the strip, then two columns of sections (one on phones) */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0d0e18);--ink:light-dark(#14110f,#ecebf3);--soft:light-dark(#55524e,#a9a8b8);--line:light-dark(#dedbd6,#2a2b3d);--blue:light-dark(#1d2bd8,#9aa3ff);--tint:light-dark(#eef0ff,#171a33)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:15.5px/1.5 Inter,system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:clip}
+.page{max-width:1000px;margin:0 auto;padding:clamp(20px,4vw,44px) max(4vw,16px) 40px}
+h1{font:600 clamp(30px,4.4vw,42px)/1.05 Spectral,Georgia,serif;letter-spacing:-.02em;margin:0 0 8px;text-wrap:balance}
+.lede{font-size:16.5px;color:var(--ink);margin:0 0 18px;max-width:68ch}
+.links{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 24px;margin:0 0 18px;padding:14px 16px;background:var(--tint);border-radius:6px}
+.links div{display:grid;grid-template-columns:7.2em minmax(0,1fr);gap:8px;align-items:baseline}
+.links b{font-weight:600}
+.links span{overflow-wrap:anywhere}
+.links small{display:block;color:var(--soft);font-size:13px}
+a{color:var(--blue);text-underline-offset:2px}
+.strip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin:0 0 20px;border-block:1.5px solid var(--blue)}
+.st{position:relative;padding:9px 16px 9px 12px}
+.st+.st{border-left:1px solid var(--line);padding-left:20px}
+.st:not(:last-child)::after{content:"";position:absolute;right:-6px;top:50%;width:10px;height:10px;border-top:1.5px solid var(--blue);border-right:1.5px solid var(--blue);background:var(--bg);transform:translateY(-50%) rotate(45deg);z-index:1}
+.st b{display:block;font:600 15px/1.2 Spectral,Georgia,serif;color:var(--blue)}
+.st span{display:block;font-size:13px;color:var(--soft);line-height:1.35;margin-top:2px}
+.cols{columns:2;column-gap:32px}
+section{break-inside:avoid-column;margin:0 0 14px}
+h2{font:600 18px/1.2 Spectral,Georgia,serif;margin:0 0 4px;letter-spacing:-.01em}
+p{margin:0 0 6px}
+ul{margin:0;padding-left:1.1em}
+li{margin:0 0 4px}
+li::marker{color:var(--blue)}
+.foot{margin-top:6px;font-size:13px;color:var(--soft);border-top:1px solid var(--line);padding-top:8px}
+@media(max-width:760px){.cols{columns:1}.links{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){.strip{grid-template-columns:repeat(2,minmax(0,1fr))}.st:nth-child(3){border-left:0;padding-left:12px}.st:nth-child(-n+2){border-bottom:1px solid var(--line)}.st:nth-child(2)::after{display:none}.links div{grid-template-columns:minmax(0,1fr);gap:0}}
+@page{size:A4;margin:10mm 11mm}
+@media print{
+  :root{color-scheme:light}
+  body{font-size:8.9pt;line-height:1.34;background:#fff;color:#14110f}
+  .page{max-width:none;padding:0}
+  h1{font-size:20pt;margin-bottom:3px}
+  .lede{font-size:9.6pt;margin-bottom:7px;max-width:none}
+  .links{padding:6px 9px;gap:3px 16px;margin-bottom:8px;background:#eef0ff;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  .links small{font-size:7.9pt;line-height:1.3}
+  .strip{margin-bottom:8px}
+  .st{padding:4px 11px 4px 8px}
+  .st+.st{padding-left:17px}
+  .cols{columns:1}
+  .st b{font-size:10pt}
+  .st span{font-size:7.9pt;line-height:1.25}
+  .cols{column-gap:20px}
+  section{margin-bottom:5px}
+  h2{font-size:11pt;margin-bottom:1px}
+  p{margin-bottom:3px}
+  li{margin-bottom:1.5px}
+  .foot{font-size:7.9pt;margin-top:0;padding-top:4px}
+  a{color:#1d2bd8;text-decoration:none}
+}
+</style>
+</head>
+<body>
+<main class="page">
+  <h1>SignalDesk: submission note</h1>
+  <p class="lede">A live news desk for geopolitics, markets and technology. Every 15 minutes it gathers reports from publishers and social media, merges coverage of the same event into one story, and writes a cited brief with links back to every original source.</p>
+
+  <div class="links">
+    <div><b>Live website</b><span><a href="https://signaldesk-beryl-seven.vercel.app">signaldesk-beryl-seven.vercel.app</a><small>Public, no sign-in.</small></span></div>
+    <div><b>Admin analytics</b><span><a href="https://signaldesk-beryl-seven.vercel.app/admin">signaldesk-beryl-seven.vercel.app/admin</a><small>Password provided separately with this submission. Sign-in locks for 15 minutes after 8 wrong attempts from one network.</small></span></div>
+    <div><b>Repository</b><span><a href="https://github.com/aneeshpreddy/signaldesk">github.com/aneeshpreddy/signaldesk</a><small>Public, full commit history.</small></span></div>
+    <div><b>Built</b><span>10 to 11 December 2026<small>Next.js on Vercel, Neon Postgres, QStash schedule.</small></span></div>
+  </div>
+
+  <div class="strip" role="img" aria-label="Pipeline: sources, grouping, writing, site">
+    <div class="st"><b>Gather</b><span>Publisher RSS, Google News, Bluesky, X</span></div>
+    <div class="st"><b>Group</b><span>Embeddings, or word overlap plus a model check</span></div>
+    <div class="st"><b>Write</b><span>Filter, summarise, cited Quick Brief and Full Story</span></div>
+    <div class="st"><b>Publish</b><span>7 desks, search, markets, personal pages, admin</span></div>
+  </div>
+
+  <div class="cols">
+    <section>
+      <h2>What I built</h2>
+      <ul>
+        <li>An ingestion pipeline that runs every 15 minutes, groups duplicate coverage, drops off-topic items and writes a Quick Brief and a Full Story in which every factual sentence cites its sources.</li>
+        <li>Seven desks with 79 subcategories, country and topic pages, search with filters, trending and a daily briefing.</li>
+        <li>A market snapshot and ticker built only on sources licensed for public display, each value with its source time and status.</li>
+        <li>Saved stories, recently viewed, following and reading preferences, kept in the browser with no account.</li>
+        <li>First-party analytics and an admin dashboard with pipeline, image and market-data health and retry buttons.</li>
+      </ul>
+    </section>
+    <section>
+      <h2>Key design and technical trade-offs</h2>
+      <ul>
+        <li><b>One app, no worker.</b> Next.js on Vercel with Neon and a QStash schedule. A Postgres lease lock stops overlapping runs, and every pipeline step has a time budget to fit the function limit.</li>
+        <li><b>Accuracy over completeness.</b> Uncited figures and non-verbatim quotes are removed automatically. Briefs are written from headlines and publisher descriptions, not full articles.</li>
+        <li><b>Licensing over coverage.</b> Currencies, energy, rates, metals and crypto come from ECB, EIA and Fed via FRED, gold-api.com and Coinbase. Sensex, Nifty and IBJA rates need paid licences, so they are hidden rather than scraped; the adapter is built and switched off.</li>
+        <li><b>Photos.</b> Publisher images are validated and hotlinked at sized renditions from their own servers, never copied. Stories without one get the desk's own illustration, never a misleading stock photo.</li>
+        <li><b>Free-tier AI.</b> When Gemini quotas run out, grouping falls back to word overlap, and generation moves through other Gemini models, then Groq, then OpenRouter.</li>
+        <li><b>Privacy.</b> Personal features live in localStorage: no login, but no sync across devices.</li>
+      </ul>
+    </section>
+    <section>
+      <h2>How I used AI tools</h2>
+      <p>I built SignalDesk with Claude Code as an implementation partner. I wrote the brief for each phase, made the product decisions (scope, licensing, hiding unlicensed data, keeping the 15-minute cadence) and reviewed the work on screenshots and the live site. Claude Code wrote most of the code, researched provider licensing, and ran tests and browser QA at three screen sizes on the dev server, the production build and the live site; its commits are marked co-authored. At runtime the product uses Gemini, with Groq and OpenRouter as fallbacks, and code checks every output.</p>
+    </section>
+    <section>
+      <h2>What broke or remains rough</h2>
+      <ul>
+        <li><b>Gemini quotas</b> were the biggest problem. Early scheduled runs failed on the embedding limit, and later the daily text limit stalled new stories for about 90 minutes until the model fallback chain went live.</li>
+        <li><b>Duplicates.</b> Stories created without embeddings sometimes appeared twice; a word-overlap merge fixed the cases found, but grouping is not perfect.</li>
+        <li><b>Photos.</b> About 55% of stories have no usable publisher photo; Google News items carry none.</li>
+        <li><b>Market data.</b> No Indian indices or IBJA rates without paid licences, and gold and silver show no daily change until a full day has been recorded.</li>
+        <li><b>Found late in QA.</b> Functions ran in a US region, about a second from the Singapore database, until moved; a hydration bug appeared only on the dev server.</li>
+        <li><b>Admin</b> uses one shared password, with no user accounts or roles.</li>
+      </ul>
+    </section>
+  </div>
+  <p class="foot">Status, architecture, security notes and setup are in the repository README.</p>
+</main>
+</body>
+</html>
