@@ -237,7 +237,12 @@ function finalize(raw: Raw, d: Dossier, shownNs: Set<number>, corpus: string, qu
 const ITEM_COLS = "id, kind, source_name, title, snippet, published_at, url";
 
 /** Builds, generates, validates and stores one story's briefing. Returns false when skipped as too thin. */
-export async function writeBriefing(s: StoryRow, stats: LlmStats, opts: { asOf?: Date } = {}): Promise<"written" | "thin"> {
+export async function writeBriefing(
+  s: StoryRow,
+  stats: LlmStats,
+  /** dryRun: build and validate the briefing, hand it to the callback, and write nothing (for checks). */
+  opts: { asOf?: Date; dryRun?: (b: Briefing) => void } = {},
+): Promise<"written" | "thin"> {
   const sql = db();
   const rows = (await sql.query(
     `select ${ITEM_COLS} from items where cluster_id = $1 ${opts.asOf ? "and published_at <= $2" : ""} order by published_at`,
@@ -247,6 +252,7 @@ export async function writeBriefing(s: StoryRow, stats: LlmStats, opts: { asOf?:
   const d = buildDossier(items);
   if (!d.entries.length) return "thin";
   if (d.material === "thin" && s.importance < 4) {
+    if (opts.dryRun) return "thin";
     await sql`update clusters set briefing_item_count = ${items.length} where id = ${Number(s.id)}`;
     return "thin";
   }
@@ -297,6 +303,10 @@ export async function writeBriefing(s: StoryRow, stats: LlmStats, opts: { asOf?:
     ...(fallbackNote ? { fallback_reason: fallbackNote } : {}),
     generated_at: new Date().toISOString(),
   };
+  if (opts.dryRun) {
+    opts.dryRun(briefing);
+    return "written";
+  }
   const version = s.briefing_version + 1;
   await sql`
     update clusters set briefing = ${JSON.stringify(briefing)}::jsonb, briefing_version = ${version}, briefing_at = now(),
@@ -350,7 +360,7 @@ export async function writeBriefings(
       const msg = (e as Error).message.slice(0, 300);
       errors.push(`[briefing #${s.id}] ${msg}`);
       await sql`update clusters set briefing_attempts = briefing_attempts + 1, briefing_error = ${msg} where id = ${Number(s.id)}`;
-      if (/Gemini 429/.test(msg)) break; // the fallback model is rate-limited too: stop for this run
+      if (/LLM unavailable|Gemini 429/.test(msg)) break; // every model in the chain is rate-limited: stop for this run
     }
   }
   return res;

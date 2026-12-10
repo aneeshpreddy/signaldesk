@@ -14,7 +14,8 @@
     "taxonomy": "tsx scripts/taxonomy.ts",
     "market": "tsx scripts/market.ts",
     "images": "tsx scripts/images.ts",
-    "market:verify": "tsx scripts/market-verify.ts"
+    "market:verify": "tsx scripts/market-verify.ts",
+    "llm:check": "tsx scripts/llm-check.ts"
   },
   "dependencies": {
     "@neondatabase/serverless": "^1.2.2",

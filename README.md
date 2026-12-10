@@ -46,9 +46,12 @@ Production-ready and live. Last full check: 10 Dec 2026 on the live site, the lo
   plan with display rights plus exchange approval. The adapter is built and off. S&P 500, Nasdaq and Dow need a
   separate licence. See [Market data](#market-data).
 - **Indian gold and silver rates (IBJA):** need IBJA's written permission.
-- **Gemini embeddings:** the free-tier embedding quota is usually exhausted. The pipeline carries on without
-  embeddings (marked `partial`): word overlap plus an LLM check groups and merges stories instead, at higher LLM cost.
-  A paid tier makes grouping more complete.
+- **Gemini free tier:** the embedding quota and each model's daily generation quota run out on busy days (they reset
+  at midnight Pacific time).
+  - Without embeddings, runs are marked `partial`: word overlap plus an LLM check groups and merges stories instead.
+  - Text generation walks a chain of models (see [LLM model chain](#llm-model-chain)): Gemini models with quota left,
+    then Groq and OpenRouter free tiers when `GROQ_API_KEY` / `OPENROUTER_API_KEY` are set.
+  - Billing on the Gemini project removes these limits; the site does not depend on it.
 - **Stock photos (optional):** a free Unsplash key (`UNSPLASH_ACCESS_KEY`) adds labelled stock photos for stories with
   no usable publisher image. Pexels has paused new keys.
 
@@ -57,7 +60,9 @@ Production-ready and live. Last full check: 10 Dec 2026 on the live site, the lo
 - Gold and silver show no daily change until a full previous day of prices has been recorded.
 - An old link to a story that was merged into another redirects in the browser (meta refresh), not with an HTTP 308,
   because story pages stream.
-- Gemini sometimes returns temporary "high demand" errors. Summaries then catch up on later runs.
+- When every model in the chain is rate-limited or overloaded, new stories wait (they are not shown until triaged and
+  summarised) and are picked up by the next run that gets through. Groq and OpenRouter models write in a slightly
+  different style from Gemini; the same citation and figure checks apply to all of them.
 
 ## Taxonomy
 
@@ -221,6 +226,25 @@ Browser ──> /api/track (sendBeacon) ──> events ──> /admin
   - Image and page fetches refuse private, loopback and internal addresses.
   - SQL is parameterised throughout.
   - Public endpoints (`/api/track`, `/api/following`, `/api/images/report`) validate and cap their input.
+
+## LLM model chain
+
+Every structured-JSON call (triage, summaries, grouping checks, topics, briefings) goes through `generateJson` in
+`src/lib/gemini.ts`, which tries models in order until one returns valid JSON with the required fields:
+
+1. The requested Gemini model, then `GEMINI_FALLBACK_MODEL`, then `GEMINI_EXTRA_MODELS`. Each Gemini model has its own
+   free daily quota.
+2. `GROQ_MODELS` on Groq, if `GROQ_API_KEY` is set.
+3. `OPENROUTER_MODELS` on OpenRouter, if `OPENROUTER_API_KEY` is set.
+
+A model that hits a limit is skipped:
+- until midnight Pacific time for a Gemini daily quota;
+- for 60 s for a per-minute limit;
+- for 3 minutes when overloaded.
+
+So later calls in a run don't wait on it. Each call records which model answered (`_model`), and briefings store it
+with the version. `npm run llm:check` sends one tiny request to every model in the chain and lists the models each
+configured provider offers. It never prints keys.
 
 ## Editorial briefings
 
