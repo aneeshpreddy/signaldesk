@@ -123,3 +123,159 @@ alter table clusters add column if not exists image_credit_url text;    -- photo
 alter table clusters add column if not exists image_illustrative boolean not null default false;
 alter table clusters add column if not exists og_checked boolean not null default false; -- og:image lookup attempted
 create index if not exists clusters_topics_idx on clusters using gin (topics);
+
+-- Story consolidation: a cluster absorbed into another keeps its row (old /story/<id> links redirect).
+alter table clusters add column if not exists merged_into bigint;
+-- Pairs already judged by the LLM, so a run never re-asks the same question.
+create table if not exists cluster_pair_checks (
+  a bigint not null,
+  b bigint not null,
+  same boolean not null,
+  checked_at timestamptz not null default now(),
+  primary key (a, b)
+);
+
+-- Editorial briefings (Quick Brief + Full Story), generated per story from its numbered source dossier.
+-- `briefing` holds the current version; every version is also kept in briefing_revisions.
+alter table clusters add column if not exists briefing jsonb;
+alter table clusters add column if not exists briefing_version int not null default 0;
+alter table clusters add column if not exists briefing_at timestamptz;
+alter table clusters add column if not exists briefing_item_count int not null default 0; -- item_count the last attempt saw
+alter table clusters add column if not exists briefing_attempts int not null default 0;   -- consecutive failures
+alter table clusters add column if not exists briefing_error text;
+create table if not exists briefing_revisions (
+  id          bigserial primary key,
+  cluster_id  bigint not null references clusters(id) on delete cascade,
+  version     int not null,
+  created_at  timestamptz not null default now(),
+  item_count  int not null,
+  model       text,
+  reason      text,                                 -- 'initial' | 'update'
+  briefing    jsonb not null
+);
+create index if not exists briefing_revisions_cluster_idx on briefing_revisions (cluster_id, version desc);
+
+-- Phase 2 (2026-12-10): news taxonomy. Nodes are defined in src/lib/taxonomy.ts and synced here
+-- (npm run taxonomy). A story keeps one row in clusters; categories and countries are links.
+create table if not exists taxonomy (
+  id          text primary key,                 -- URL path, e.g. 'geopolitics/middle-east/iran'
+  parent_id   text references taxonomy(id),
+  slug        text not null,
+  label       text not null,
+  short_label text,
+  description text not null,
+  depth       int  not null,
+  position    int  not null
+);
+create table if not exists story_categories (
+  cluster_id bigint not null references clusters(id) on delete cascade,
+  node_id    text   not null references taxonomy(id),
+  is_primary boolean not null default false,     -- on the story's primary path (desk → … → leaf)
+  score      real   not null,
+  primary key (cluster_id, node_id)
+);
+create index if not exists story_categories_node_idx on story_categories (node_id, cluster_id);
+create table if not exists story_countries (
+  cluster_id bigint not null references clusters(id) on delete cascade,
+  country    text   not null,                    -- ISO 3166-1 alpha-2 (src/lib/countries.ts)
+  score      real   not null,                    -- 3+ = named in headline or tags; 1-2 = mentioned in text
+  primary key (cluster_id, country)
+);
+create index if not exists story_countries_country_idx on story_countries (country, score desc);
+alter table clusters add column if not exists primary_node text;   -- deepest node of the primary path
+alter table clusters add column if not exists classified_at timestamptz;
+alter table clusters add column if not exists taxonomy_version int;
+create index if not exists clusters_primary_node_idx on clusters (primary_node);
+
+-- ---------- Market data (Phase 3) ----------
+-- Latest normalised quote per instrument. Written only by src/lib/market/service.ts from verified,
+-- redistributable sources; instruments without such a source never get a row (shown as unavailable).
+create table if not exists market_quotes (
+  instrument   text primary key,
+  value        double precision not null,
+  prev_close   double precision,          -- previous observation (end-of-day series) or 24h open (crypto)
+  open         double precision,
+  high         double precision,
+  low          double precision,
+  as_of        timestamptz not null,      -- time the value refers to (trade time, or fixing date)
+  provider     text not null,
+  fetched_at   timestamptz not null default now(),
+  error        text                       -- last refresh error, if the stored value is being kept
+);
+
+-- Daily history used for charts. Only real observations; gaps are left as gaps.
+create table if not exists market_series (
+  instrument text not null,
+  d          date not null,
+  value      double precision not null,
+  primary key (instrument, d)
+);
+
+-- ---------- Image pipeline (2026-12-10) ----------
+-- Where an item's image came from in the feed ('media:content', 'media:thumbnail', 'enclosure',
+-- 'content-img', 'bluesky-card', 'x-photo') and the article a social post links to (for og:image).
+alter table items add column if not exists image_kind text;
+alter table items add column if not exists link_url text;
+-- The story's chosen, validated image. image_url / image_source / image_credit / image_credit_url /
+-- image_illustrative already exist above and are reused: image_source is now the extraction path
+-- ('rss', 'og', 'twitter', 'jsonld', 'bluesky', 'x', 'pexels', 'unsplash').
+alter table clusters add column if not exists original_image_url text;   -- URL exactly as found, before cleanup
+alter table clusters add column if not exists image_alt text;            -- publisher alt text (og:image:alt etc.)
+alter table clusters add column if not exists image_width int;           -- measured from the file header
+alter table clusters add column if not exists image_height int;
+alter table clusters add column if not exists image_format text;         -- jpeg | png | webp | avif
+-- valid | missing (no metadata anywhere) | rejected (only logos/too small/generic) | failed (network; retried) | recheck
+alter table clusters add column if not exists image_status text;
+alter table clusters add column if not exists image_validated_at timestamptz;
+alter table clusters add column if not exists image_fetched_at timestamptz;   -- last resolution attempt
+alter table clusters add column if not exists image_attempts int not null default 0;
+alter table clusters add column if not exists image_next_try timestamptz;
+alter table clusters add column if not exists image_error text;
+alter table clusters add column if not exists image_reports int not null default 0; -- browser load failures reported
+create index if not exists clusters_image_status_idx on clusters (image_status, image_next_try);
+create table if not exists image_runs (
+  id          bigserial primary key,
+  started_at  timestamptz not null default now(),
+  finished_at timestamptz,
+  trigger     text not null,               -- 'ingest' | 'backfill' | 'admin'
+  processed   int not null default 0,
+  valid       int not null default 0,
+  missing     int not null default 0,
+  rejected    int not null default 0,
+  failed      int not null default 0,
+  stock       int not null default 0,
+  requests    int not null default 0,      -- outbound HTTP requests made
+  errors      jsonb not null default '[]'
+);
+-- Licensed fallback photos per desk (Pexels / Unsplash), refreshed rarely; hotlinked, never rehosted.
+create table if not exists fallback_images (
+  provider    text not null,
+  photo_id    text not null,
+  desk        text not null,
+  url         text not null,
+  width       int,
+  height      int,
+  alt         text,
+  credit      text not null,
+  credit_url  text not null,
+  download_location text,                  -- Unsplash download-tracking endpoint
+  fetched_at  timestamptz not null default now(),
+  primary key (provider, photo_id, desk)
+);
+
+-- ---------- Market provider health (2026-12-10) ----------
+create table if not exists market_providers (
+  provider             text primary key,
+  last_attempt_at      timestamptz,
+  last_success_at      timestamptz,
+  last_status          text,               -- 'ok' | 'error' | 'rate_limited' | 'auth' | 'not_configured'
+  last_error           text,
+  last_ms              int,
+  consecutive_failures int not null default 0,
+  next_try_at          timestamptz,        -- exponential backoff after failures
+  rate_limited         int not null default 0,
+  calls_day            date,
+  calls_today          int not null default 0
+);
+-- Venue open/closed flag as reported by the provider (Twelve Data is_market_open); null when unknown.
+alter table market_quotes add column if not exists market_open boolean;

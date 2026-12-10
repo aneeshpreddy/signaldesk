@@ -49,6 +49,8 @@ export async function fetchBluesky(): Promise<ConnectorResult> {
             publishedAt: new Date(p.record.createdAt || p.indexedAt),
             desk,
             imageUrl: cleanImageUrl(ext?.thumb ?? p.embed?.images?.[0]?.fullsize),
+            imageKind: ext?.thumb ? "bluesky-card" : p.embed?.images?.[0]?.fullsize ? "bluesky-photo" : null,
+            linkUrl: ext?.uri && /^https?:\/\//.test(ext.uri) ? ext.uri : null,
           });
         }
         res.ok++;

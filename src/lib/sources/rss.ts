@@ -40,22 +40,25 @@ function parseDate(...cands: unknown[]): Date | null {
 type Node = Record<string, unknown>;
 
 /** Image from media:content / media:thumbnail / image enclosure / first <img> in the body. */
-function feedImage(it: Node): string | null {
+const imageFields = (f: { url: string; kind: string } | null) => ({ imageUrl: f?.url ?? null, imageKind: f?.kind ?? null });
+
+function feedImage(it: Node): { url: string; kind: string } | null {
   const attr = (x: unknown, k: string) => (x && typeof x === "object" ? (x as Node)[k] : undefined);
   const media = [...arr(it["media:content"] as Node | Node[]), ...arr(it["media:group"] as Node | Node[]).flatMap((g) => arr(attr(g, "media:content") as Node | Node[]))];
   // Prefer the widest image rendition.
   const imgs = media
     .filter((m) => !attr(m, "@_medium") || attr(m, "@_medium") === "image" || /image/.test(String(attr(m, "@_type") ?? "")))
     .sort((a, b) => Number(attr(b, "@_width") ?? 0) - Number(attr(a, "@_width") ?? 0));
-  const cands: unknown[] = [
-    ...imgs.map((m) => attr(m, "@_url")),
-    ...arr(it["media:thumbnail"] as Node | Node[]).map((m) => attr(m, "@_url")),
-    ...arr(it.enclosure as Node | Node[]).filter((e) => /image/.test(String(attr(e, "@_type") ?? ""))).map((e) => attr(e, "@_url")),
-    String(text(it["content:encoded"]) || text(it.description) || text(it.content) || "").match(/<img[^>]+src=["']([^"']+)["']/i)?.[1],
+  // Priority: media:content > media:thumbnail > image enclosure > first <img> in the body.
+  const cands: [unknown, string][] = [
+    ...imgs.map((m): [unknown, string] => [attr(m, "@_url"), "media:content"]),
+    ...arr(it["media:thumbnail"] as Node | Node[]).map((m): [unknown, string] => [attr(m, "@_url"), "media:thumbnail"]),
+    ...arr(it.enclosure as Node | Node[]).filter((e) => /image/.test(String(attr(e, "@_type") ?? ""))).map((e): [unknown, string] => [attr(e, "@_url"), "enclosure"]),
+    [String(text(it["content:encoded"]) || text(it.description) || text(it.content) || "").match(/<img[^>]+src=["']([^"']+)["']/i)?.[1], "content-img"],
   ];
-  for (const c of cands) {
+  for (const [c, kind] of cands) {
     const u = cleanImageUrl(c);
-    if (u && !/\.(gif|svg)(\?|$)/i.test(u) && !/(pixel|tracking|feedburner|1x1)/i.test(u)) return u;
+    if (u && !/\.(gif|svg)(\?|$)/i.test(u) && !/(pixel|tracking|feedburner|1x1)/i.test(u)) return { url: u, kind };
   }
   return null;
 }
@@ -92,7 +95,7 @@ export function parseFeed(xml: string, feed: FeedSource): RawItem[] {
       snippet,
       publishedAt: parseDate(it.pubDate, it["dc:date"], it.published),
       desk: feed.desk,
-      imageUrl: feed.connector === "gnews" ? null : feedImage(it),
+      ...imageFields(feed.connector === "gnews" ? null : feedImage(it)),
     });
   }
 
@@ -110,7 +113,7 @@ export function parseFeed(xml: string, feed: FeedSource): RawItem[] {
       snippet: truncate(stripHtml(decodeEntities(text(e.summary) || text(e.content))), 600),
       publishedAt: parseDate(e.published, e.updated),
       desk: feed.desk,
-      imageUrl: feedImage(e),
+      ...imageFields(feedImage(e)),
     });
   }
   return out;

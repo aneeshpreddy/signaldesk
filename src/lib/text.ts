@@ -76,3 +76,13 @@ export function formatDuration(ms: number | null | undefined): string {
 export function minutesSince(iso: string | null | undefined): number {
   return iso ? (Date.now() - Date.parse(iso)) / 60000 : Infinity;
 }
+
+/** "Thu, 10 Dec 2026" in UTC (the server's clock; avoids per-user locale mismatch on hydration). */
+export function todayLabel(): string {
+  return new Date().toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+}
+
+/** URL slug for a topic tag. Must match the SQL in queries.resolveTopic (no accent folding on either side). */
+export const topicSlug = (t: string) =>
+  t.toLowerCase().replace(/&/g, " and ").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+export const topicHref = (t: string) => `/topics/${topicSlug(t)}`;

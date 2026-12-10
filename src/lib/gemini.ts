@@ -20,7 +20,7 @@ function key() {
   return k;
 }
 
-async function post(path: string, body: unknown, attempt = 0): Promise<unknown> {
+async function post(path: string, body: unknown, attempt = 0, maxAttempts = 2): Promise<unknown> {
   const r = await fetch(`${BASE}/${path}`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-goog-api-key": key() },
@@ -29,12 +29,12 @@ async function post(path: string, body: unknown, attempt = 0): Promise<unknown> 
   });
   if (r.ok) return r.json();
   const text = await r.text();
-  if ((r.status === 429 || r.status >= 500) && attempt < 2) {
+  if ((r.status === 429 || r.status >= 500) && attempt < maxAttempts) {
     // Honour the server's suggested retry delay when it gives one (capped).
     const m = text.match(/"retryDelay":\s*"(\d+)s"/);
     const wait = Math.min(m ? Number(m[1]) * 1000 : 4000 * (attempt + 1), 20000);
     await new Promise((res) => setTimeout(res, wait));
-    return post(path, body, attempt + 1);
+    return post(path, body, attempt + 1, maxAttempts);
   }
   // Surface which quota was hit (per-minute vs per-day) so the admin log can tell them apart.
   const quota = text.match(/"quotaId":\s*"([^"]+)"/)?.[1];
@@ -73,7 +73,7 @@ export async function embed(
       // Quota exhausted: return what we have (possibly nothing). Un-embedded items stay queued for the next run,
       // and the rest of the run (triage, summaries, enrichment) still proceeds.
       if (/Gemini 429/.test(String(e))) {
-        const quota = String(e).match(/\[([A-Za-z]+)\]/)?.[1] ?? "quota";
+        const quota = String(e).match(/\[([^\]]+)\]/)?.[1] ?? "quota";
         stats.errors.push(`embed stopped early at ${out.length}/${texts.length}: ${quota}`);
         break;
       }
@@ -84,37 +84,61 @@ export async function embed(
   return out;
 }
 
+export interface GenerateOptions {
+  model?: string;
+  /** Tried when the primary model is unavailable (404/503) or, with fallbackOnQuota, rate-limited (429). */
+  fallback?: string;
+  fallbackOnQuota?: boolean;
+  maxOutputTokens?: number;
+  temperature?: number;
+}
+
 export async function generateJson<T>(
   system: string,
   prompt: string,
   schema: Record<string, unknown>,
   stats: LlmStats,
-): Promise<T> {
+  opts: GenerateOptions = {},
+): Promise<T & { _model?: string; _fallbackReason?: string }> {
   stats.calls++;
   const body = {
     systemInstruction: { parts: [{ text: system }] },
     contents: [{ role: "user", parts: [{ text: prompt }] }],
     generationConfig: {
-      temperature: 0.2,
+      temperature: opts.temperature ?? 0.2,
       responseMimeType: "application/json",
       responseSchema: schema,
+      ...(opts.maxOutputTokens ? { maxOutputTokens: opts.maxOutputTokens } : {}),
     },
   };
-  type Resp = { candidates?: { content?: { parts?: { text?: string }[] } }[] };
+  type Resp = { candidates?: { content?: { parts?: { text?: string }[] }; finishReason?: string }[] };
+  const primary = opts.model ?? GEMINI_MODEL();
+  const fb = opts.fallback ?? GEMINI_FALLBACK_MODEL();
+  let used = primary;
+  let fallbackReason: string | undefined;
   let data: Resp;
   try {
-    data = (await post(`models/${GEMINI_MODEL()}:generateContent`, body)) as Resp;
+    // With a quota fallback available, don't sit through retry delays on 429.
+    data = (await post(`models/${primary}:generateContent`, body, 0, opts.fallbackOnQuota ? 0 : 2)) as Resp;
   } catch (e) {
-    const fb = GEMINI_FALLBACK_MODEL();
-    if (!/Gemini (404|503)/.test(String(e)) || fb === GEMINI_MODEL()) throw e;
+    const retryable = opts.fallbackOnQuota ? /Gemini (404|429|503)/ : /Gemini (404|503)/;
+    if (!retryable.test(String(e)) || fb === primary) throw e;
     stats.calls++;
+    used = fb;
+    fallbackReason = String(e).slice(0, 120);
     data = (await post(`models/${fb}:generateContent`, body)) as Resp;
   }
-  const text = data.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
+  const cand = data.candidates?.[0];
+  const text = cand?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
   try {
-    return JSON.parse(text) as T;
+    const parsed = JSON.parse(text) as T & { _model?: string; _fallbackReason?: string };
+    if (parsed && typeof parsed === "object") {
+      parsed._model = used;
+      if (fallbackReason) parsed._fallbackReason = fallbackReason;
+    }
+    return parsed;
   } catch {
-    throw new Error(`Gemini returned non-JSON: ${text.slice(0, 160)}`);
+    throw new Error(`Gemini returned non-JSON (${cand?.finishReason ?? "no candidate"}): ${text.slice(0, 160)}`);
   }
 }
 

@@ -8,7 +8,13 @@
     "start": "next start",
     "lint": "eslint",
     "db:migrate": "tsx scripts/migrate.ts",
-    "ingest": "tsx scripts/ingest.ts"
+    "ingest": "tsx scripts/ingest.ts",
+    "briefings": "tsx scripts/briefings.ts",
+    "test": "tsx --test tests/*.test.ts",
+    "taxonomy": "tsx scripts/taxonomy.ts",
+    "market": "tsx scripts/market.ts",
+    "images": "tsx scripts/images.ts",
+    "market:verify": "tsx scripts/market-verify.ts"
   },
   "dependencies": {
     "@neondatabase/serverless": "^1.2.2",

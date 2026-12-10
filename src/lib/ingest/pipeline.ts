@@ -1,3 +1,5 @@
+import { refreshMarkets } from "../market/service";
+import { classifyPending, syncTaxonomy } from "./classifyStories";
 import { DESKS, PIPELINE, type Desk } from "../config";
 import { db } from "../db";
 import { cosine, embed, generateJson, LlmStats, normalize } from "../gemini";
@@ -6,7 +8,11 @@ import { fetchFeeds } from "../sources/rss";
 import type { ConnectorResult, RawItem } from "../sources/types";
 import { fetchX } from "../sources/x";
 import { truncate } from "../text";
-import { findOgImages, findStockImages, normalizeTopics, tagTopics, TOPIC_RULES } from "./enrich";
+import { consolidate } from "./consolidate";
+import { backfillCentroids, clusterWithoutEmbeddings } from "./fallback";
+import { writeBriefings } from "../briefing/generate";
+import { normalizeTopics, tagTopics, TOPIC_RULES } from "./enrich";
+import { resolveImages, type ImageRunStats } from "../images/resolve";
 
 // One ingestion cycle:
 //   fetch (RSS + Google News + Bluesky + X) -> drop stale / already-seen
@@ -27,7 +33,13 @@ export interface RunResult {
   ms: number;
   connectors: Record<string, Omit<ConnectorResult, "items"> & { count: number }>;
   errors: string[];
-  enrich?: { topics: number; ogImages: number; stockImages: number };
+  enrich?: { topics: number };
+  images?: ImageRunStats;
+  consolidated?: { checked: number; merged: number };
+  fallback?: { placed: number; created: number; joined: number; centroids: number };
+  briefings?: { written: number; thin: number; failed: number };
+  classified?: number;
+  market?: string[];
 }
 
 const TIME_BUDGET_MS = 230_000; // stay well inside Vercel's 300 s limit
@@ -45,7 +57,7 @@ async function releaseLock() {
   await db()`update ingest_lock set locked_until = now() where id = 1`;
 }
 
-export async function runIngest(trigger: string, opts: { summaryLimit?: number } = {}): Promise<RunResult> {
+export async function runIngest(trigger: string, opts: { summaryLimit?: number; briefingLimit?: number } = {}): Promise<RunResult> {
   const t0 = Date.now();
   const sql = db();
   const result: RunResult = {
@@ -100,17 +112,19 @@ export async function runIngest(trigger: string, opts: { summaryLimit?: number }
     // ---------- 3. Insert, keeping only rows we have never seen ----------
     const inserted = fresh.length
       ? ((await sql.query(
-          `insert into items (uid, kind, connector, source_name, url, title, snippet, published_at, desk, run_id, image_url)
-           select u, k, c, s, l, t, sn, p, d, $10, im from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[],
-             $6::text[], $7::text[], $8::timestamptz[], $9::text[], $11::text[]) as x(u, k, c, s, l, t, sn, p, d, im)
-           on conflict (uid) do update set image_url = coalesce(items.image_url, excluded.image_url)
-             where items.image_url is null and excluded.image_url is not null
+          `insert into items (uid, kind, connector, source_name, url, title, snippet, published_at, desk, run_id, image_url, image_kind, link_url)
+           select u, k, c, s, l, t, sn, p, d, $10, im, ik, lu from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[],
+             $6::text[], $7::text[], $8::timestamptz[], $9::text[], $11::text[], $12::text[], $13::text[]) as x(u, k, c, s, l, t, sn, p, d, im, ik, lu)
+           on conflict (uid) do update set image_url = coalesce(items.image_url, excluded.image_url),
+             image_kind = coalesce(items.image_kind, excluded.image_kind), link_url = coalesce(items.link_url, excluded.link_url)
+             where (items.image_url is null and excluded.image_url is not null) or (items.link_url is null and excluded.link_url is not null)
            returning id, (xmax = 0) as inserted`,
           [
             fresh.map((i) => i.uid), fresh.map((i) => i.kind), fresh.map((i) => i.connector),
             fresh.map((i) => i.sourceName), fresh.map((i) => i.url), fresh.map((i) => i.title),
             fresh.map((i) => i.snippet), fresh.map((i) => i.publishedAt!.toISOString()),
             fresh.map((i) => i.desk), runId, fresh.map((i) => i.imageUrl ?? null),
+            fresh.map((i) => i.imageKind ?? null), fresh.map((i) => i.linkUrl ?? null),
           ],
         )) as { id: string; inserted: boolean }[])
       : [];
@@ -133,12 +147,17 @@ export async function runIngest(trigger: string, opts: { summaryLimit?: number }
     // Embed only what has no stored vector, and persist vectors immediately so a later
     // failure in this run never spends the same quota twice.
     const need = queue.filter((q) => !q.vec);
+    let embedBlocked = false; // any embedding quota hit this run
+    let embedDailyOut = false; // the per-day quota specifically: won't recover for hours
     if (need.length) {
       const got = await embed(need.map((i) => truncate(`${i.title}. ${i.snippet}`, 700)), PIPELINE.embedDim, stats, {
         batch: PIPELINE.embedBatch,
       });
       need.slice(0, got.length).forEach((q, k) => (q.vec = got[k]));
-      for (const e of stats.errors.splice(0)) result.errors.push(`[embed] ${e}`);
+      const embedErrors = stats.errors.splice(0);
+      embedBlocked = embedErrors.length > 0;
+      embedDailyOut = embedErrors.some((e) => /PerDay/i.test(e));
+      for (const e of embedErrors) result.errors.push(`[embed] ${e}`);
       if (got.length)
         await sql.query(
           `update items i set embedding = array(select jsonb_array_elements_text(x.e)::real)
@@ -244,6 +263,30 @@ export async function runIngest(trigger: string, opts: { summaryLimit?: number }
       result.merged = queue.length - created.length;
     }
 
+    // ---------- 5a. No-embedding fallback (quota exhausted) + centroid backfill ----------
+    if (Date.now() - t0 < TIME_BUDGET_MS) {
+      // Gemini doesn't always name the per-day quota when it is the one exhausted, so two
+      // consecutive runs blocked on embeddings also count as an outage, not a blip.
+      let outage = embedDailyOut;
+      if (embedBlocked && !outage) {
+        const [prev] = await sql`
+          select errors::text as e from ingest_runs where id < ${runId} and finished_at is not null order by id desc limit 1`;
+        outage = /Embed|\[embed\]/.test(String(prev?.e ?? ""));
+      }
+      const fb = await clusterWithoutEmbeddings(stats, result.errors, refreshClusterStats, {
+        force: outage,
+        deadline: t0 + TIME_BUDGET_MS - 60_000,
+      });
+      let centroids = 0;
+      if (!embedBlocked && Date.now() - t0 < TIME_BUDGET_MS) centroids = await backfillCentroids(stats, result.errors);
+      if (fb.placed || centroids) result.fallback = { ...fb, centroids };
+      result.newClusters += fb.created;
+      result.merged += fb.joined;
+    }
+
+    // ---------- 5b. Consolidate stories that split across runs ----------
+    if (Date.now() - t0 < TIME_BUDGET_MS) result.consolidated = await consolidate(stats, result.errors, refreshClusterStats);
+
     // ---------- 6. Relevance triage ----------
     if (Date.now() - t0 < TIME_BUDGET_MS) result.triaged = await triage(stats, result.errors, t0);
 
@@ -251,12 +294,47 @@ export async function runIngest(trigger: string, opts: { summaryLimit?: number }
     if (Date.now() - t0 < TIME_BUDGET_MS)
       result.summarized = await summarize(stats, result.errors, t0, opts.summaryLimit ?? PIPELINE.maxSummariesPerRun);
 
-    // ---------- 8. Enrichment: topic backfill, publisher og:image, optional stock photo ----------
-    const enrich = { topics: 0, ogImages: 0, stockImages: 0 };
+    // ---------- 7b. Editorial briefings (Quick Brief + Full Story), biggest stories first ----------
+    if (Date.now() - t0 < TIME_BUDGET_MS - 40_000)
+      result.briefings = await writeBriefings(stats, result.errors, {
+        limit: opts.briefingLimit ?? PIPELINE.maxBriefingsPerRun,
+        deadline: t0 + TIME_BUDGET_MS - 40_000,
+      });
+
+    // ---------- 8. Enrichment: topic backfill ----------
+    const enrich = { topics: 0 };
     if (Date.now() - t0 < TIME_BUDGET_MS) enrich.topics = await tagTopics(stats, result.errors);
-    if (Date.now() - t0 < TIME_BUDGET_MS + 30_000) enrich.ogImages = await findOgImages(result.errors);
-    if (Date.now() - t0 < TIME_BUDGET_MS + 30_000) enrich.stockImages = await findStockImages(result.errors);
     result.enrich = enrich;
+
+    // ---------- 9. Taxonomy: desks, subcategories and countries (pure TS, no LLM) ----------
+    try {
+      await syncTaxonomy();
+      result.classified = await classifyPending(result.errors, { limit: 400 });
+    } catch (e) {
+      result.errors.push(`[classify] ${(e as Error).message}`);
+    }
+
+    // ---------- 9b. Story images: extract, validate, store (after classification, which sets the desk
+    // used for licensed fallbacks). A bounded batch per run; failures retry with backoff. ----------
+    const imgBudget = Math.min(45_000, TIME_BUDGET_MS + 35_000 - (Date.now() - t0));
+    if (imgBudget > 8_000) {
+      try {
+        const im = await resolveImages({ trigger: "ingest", limit: 40, budgetMs: imgBudget });
+        result.images = im;
+        result.errors.push(...im.errors.slice(0, 5));
+      } catch (e) {
+        result.errors.push(`[images] ${(e as Error).message}`);
+      }
+    }
+
+    // ---------- 10. Market data (verified providers only; each refreshes on its own interval) ----------
+    try {
+      const m = await refreshMarkets();
+      result.market = m.refreshed;
+      result.errors.push(...m.errors);
+    } catch (e) {
+      result.errors.push(`[market] ${(e as Error).message}`);
+    }
   } catch (e) {
     result.status = "error";
     result.errors.push(`[fatal] ${(e as Error).stack ?? e}`);
@@ -268,6 +346,12 @@ export async function runIngest(trigger: string, opts: { summaryLimit?: number }
       ...result.connectors,
       _llm: { calls: stats.calls, embedCalls: stats.embedCalls, triaged: result.triaged },
       ...(result.enrich ? { _enrich: result.enrich } : {}),
+      ...(result.images ? { _images: { processed: result.images.processed, valid: result.images.valid, failed: result.images.failed, stock: result.images.stock } } : {}),
+      ...(result.consolidated ? { _consolidated: result.consolidated } : {}),
+      ...(result.fallback ? { _fallback: result.fallback } : {}),
+      ...(result.briefings ? { _briefings: result.briefings } : {}),
+      ...(result.classified != null ? { _classified: result.classified } : {}),
+      ...(result.market?.length ? { _market: result.market } : {}),
     };
     await sql`
       update ingest_runs set finished_at = now(), status = ${result.status}, fetched = ${result.fetched},

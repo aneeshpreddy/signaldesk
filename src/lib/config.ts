@@ -104,6 +104,8 @@ export const PIPELINE = {
   mergeAuto: 0.93,              // cosine >= this: merge without asking the LLM
   mergeAsk: 0.87,               // cosine in [ask, auto): ask the LLM to confirm
   maxSummariesPerRun: 48,
+  maxBriefingsPerRun: 5,          // long-form Quick Brief + Full Story generations per run (one LLM call each)
+  maxBriefingsPerDay: 250,        // keeps briefings from eating the text-model quota that summaries/triage need
   clustersPerLlmCall: 8,
   embedDim: 768,
   // Gemini free tier: 100 embed requests/min, and every text in a batch counts as one.
@@ -113,4 +115,7 @@ export const PIPELINE = {
   // embeds ONE batch. ~30 new items arrive per 15-min run, so 80/run still drains any backlog.
   embedBatch: 80,
   maxEmbedPerRun: 80,
+  // Story consolidation: centroid pairs at or above this are sent to the LLM as "same event?".
+  // Measured on 296 live stories: true duplicates sat at 0.93-0.98; 0.92 gives ~130 candidates.
+  consolidateMin: 0.92,
 };

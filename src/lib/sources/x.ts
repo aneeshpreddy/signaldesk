@@ -22,6 +22,21 @@ interface ApiTweet {
   author?: { userName?: string; name?: string };
   retweeted_tweet?: unknown;
   extendedEntities?: { media?: { type?: string; media_url_https?: string }[] };
+  entities?: { urls?: { expanded_url?: string }[] };
+}
+
+/** First outbound article link in a tweet (not another tweet, not a bare domain). */
+function articleLink(t: ApiTweet): string | null {
+  for (const u of t.entities?.urls ?? []) {
+    const v = u.expanded_url;
+    if (!v || !/^https?:\/\//.test(v)) continue;
+    try {
+      const url = new URL(v);
+      if (/(^|\.)(x|twitter)\.com$|^t\.co$/.test(url.hostname) || url.pathname.length < 2) continue;
+      return v;
+    } catch { /* ignore */ }
+  }
+  return null;
 }
 
 function cleanTweetText(t: string) {
@@ -47,6 +62,8 @@ function toItem(t: ApiTweet, desk: Desk): RawItem | null {
     publishedAt: new Date(t.createdAt),
     desk,
     imageUrl: cleanImageUrl(t.extendedEntities?.media?.find((m) => m.type === "photo")?.media_url_https),
+    imageKind: t.extendedEntities?.media?.some((m) => m.type === "photo") ? "x-photo" : null,
+    linkUrl: articleLink(t),
   };
 }
 
