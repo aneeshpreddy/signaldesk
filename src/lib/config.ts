@@ -99,9 +99,16 @@ export const BLUESKY_HANDLES: { handle: string; name: string; desk: Desk }[] = [
 export const PIPELINE = {
   maxItemAgeHours: 36,          // ignore anything older than this
   clusterWindowHours: 36,       // only merge into clusters active within this window
-  mergeAuto: 0.86,              // cosine >= this: merge without asking the LLM
-  mergeAsk: 0.78,               // cosine in [ask, auto): ask the LLM to confirm
+  // Tuned 2026-12-10 on 180 real items (gemini-embedding-001, 768d): same-event pairs
+  // sit at >= 0.92, while unrelated news still scores 0.80-0.88 in this space.
+  mergeAuto: 0.93,              // cosine >= this: merge without asking the LLM
+  mergeAsk: 0.87,               // cosine in [ask, auto): ask the LLM to confirm
   maxSummariesPerRun: 48,
   clustersPerLlmCall: 8,
   embedDim: 768,
+  // Gemini free tier: 100 embed requests/min, and every text in a batch counts as one.
+  // Each run embeds at most maxEmbedPerRun unclustered items (newest first); the rest
+  // stay queued for the next run.
+  embedBatch: 90,
+  maxEmbedPerRun: 180,
 };

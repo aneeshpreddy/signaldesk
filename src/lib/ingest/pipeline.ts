@@ -101,29 +101,48 @@ export async function runIngest(trigger: string, opts: { summaryLimit?: number }
           `insert into items (uid, kind, connector, source_name, url, title, snippet, published_at, desk, run_id)
            select u, k, c, s, l, t, sn, p, d, $10 from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[],
              $6::text[], $7::text[], $8::timestamptz[], $9::text[]) as x(u, k, c, s, l, t, sn, p, d)
-           on conflict (uid) do nothing returning id, uid`,
+           on conflict (uid) do nothing returning id`,
           [
             fresh.map((i) => i.uid), fresh.map((i) => i.kind), fresh.map((i) => i.connector),
             fresh.map((i) => i.sourceName), fresh.map((i) => i.url), fresh.map((i) => i.title),
             fresh.map((i) => i.snippet), fresh.map((i) => i.publishedAt!.toISOString()),
             fresh.map((i) => i.desk), runId,
           ],
-        )) as { id: string; uid: string }[])
+        )) as { id: string }[])
       : [];
-    const byUid = new Map(fresh.map((i) => [i.uid, i]));
-    const newItems = inserted
-      .map((r) => ({ id: Number(r.id), ...byUid.get(r.uid)! }))
-      .sort((a, b) => a.publishedAt!.getTime() - b.publishedAt!.getTime());
-    result.newItems = newItems.length;
+    result.newItems = inserted.length;
 
     // ---------- 4. Embed + cluster ----------
-    if (newItems.length) {
-      const vecs = await embed(
-        newItems.map((i) => truncate(`${i.title}. ${i.snippet}`, 700)),
-        PIPELINE.embedDim,
-        stats,
-      );
-
+    // Work queue = every fresh item not yet in a story (not just this run's inserts),
+    // so items left over by a quota hit or timeout are picked up next time.
+    // Newest first, so a backlog never delays breaking news; clustered oldest-first.
+    const queued = (await sql`
+      select id, title, coalesce(snippet, '') as snippet, published_at, desk, embedding from items
+      where cluster_id is null and published_at > now() - make_interval(hours => ${PIPELINE.maxItemAgeHours})
+      order by published_at desc limit ${PIPELINE.maxEmbedPerRun}
+    `) as { id: string; title: string; snippet: string; published_at: string; desk: Desk; embedding: number[] | null }[];
+    let queue = queued.map((r) => ({
+      id: Number(r.id), title: r.title, snippet: r.snippet, desk: r.desk,
+      publishedAt: new Date(r.published_at), vec: r.embedding ? r.embedding.map(Number) : null,
+    }));
+    // Embed only what has no stored vector, and persist vectors immediately so a later
+    // failure in this run never spends the same quota twice.
+    const need = queue.filter((q) => !q.vec);
+    if (need.length) {
+      const got = await embed(need.map((i) => truncate(`${i.title}. ${i.snippet}`, 700)), PIPELINE.embedDim, stats, {
+        batch: PIPELINE.embedBatch,
+      });
+      need.slice(0, got.length).forEach((q, k) => (q.vec = got[k]));
+      for (const e of stats.errors.splice(0)) result.errors.push(`[embed] ${e}`);
+      if (got.length)
+        await sql.query(
+          `update items i set embedding = array(select jsonb_array_elements_text(x.e)::real)
+           from jsonb_to_recordset($1::jsonb) as x(id bigint, e jsonb) where i.id = x.id`,
+          [JSON.stringify(need.slice(0, got.length).map((q) => ({ id: q.id, e: round(q.vec!) })))],
+        );
+    }
+    queue = queue.filter((q) => q.vec).sort((a, b) => a.publishedAt.getTime() - b.publishedAt.getTime());
+    if (queue.length) {
       const active = (await sql`
         select c.id, c.centroid, c.item_count,
           coalesce(c.headline, (select title from items where cluster_id = c.id order by published_at limit 1)) as title
@@ -145,8 +164,8 @@ export async function runIngest(trigger: string, opts: { summaryLimit?: number }
       };
 
       const greyZone: { idx: number; cluster: Work; sim: number }[] = [];
-      newItems.forEach((it, idx) => {
-        const v = vecs[idx];
+      queue.forEach((it, idx) => {
+        const v = it.vec!;
         let best: Work | null = null;
         let bestSim = -1;
         for (const c of clusters) {
@@ -168,7 +187,7 @@ export async function runIngest(trigger: string, opts: { summaryLimit?: number }
               "You decide whether two news items report the SAME specific real-world event or development " +
                 "(same actors, same action, same moment). Related-but-different events are NOT the same.",
               batch
-                .map((g, j) => `#${j}\nA: ${newItems[g.idx].title}\nB: ${g.cluster.title}`)
+                .map((g, j) => `#${j}\nA: ${queue[g.idx].title}\nB: ${g.cluster.title}`)
                 .join("\n\n"),
               {
                 type: "OBJECT",
@@ -183,9 +202,9 @@ export async function runIngest(trigger: string, opts: { summaryLimit?: number }
           }
         }
         batch.forEach((g, j) => {
-          const it = newItems[g.idx];
-          if (verdicts[j]) addTo(g.cluster, it.id, vecs[g.idx]);
-          else createCluster(it.id, vecs[g.idx], it.title);
+          const it = queue[g.idx];
+          if (verdicts[j]) addTo(g.cluster, it.id, it.vec!);
+          else createCluster(it.id, it.vec!, it.title);
         });
       }
 
@@ -198,7 +217,7 @@ export async function runIngest(trigger: string, opts: { summaryLimit?: number }
           `insert into clusters (id, desk, centroid)
            select r.id, r.desk, array(select jsonb_array_elements_text(r.c)::real)
            from jsonb_to_recordset($1::jsonb) as r(id bigint, desk text, c jsonb)`,
-          [JSON.stringify(created.map((c) => ({ id: c.id, desk: newItems.find((n) => n.id === c.itemIds[0])!.desk, c: round(c.centroid) })))],
+          [JSON.stringify(created.map((c) => ({ id: c.id, desk: queue.find((n) => n.id === c.itemIds[0])!.desk, c: round(c.centroid) })))],
         );
       }
       const updated = clusters.filter((c) => !c.isNew && c.itemIds.length);
@@ -217,7 +236,7 @@ export async function runIngest(trigger: string, opts: { summaryLimit?: number }
       const touched = [...created, ...updated].map((c) => c.id!);
       await refreshClusterStats(touched);
       result.newClusters = created.length;
-      result.merged = newItems.length - created.length;
+      result.merged = queue.length - created.length;
     }
 
     // ---------- 6. Relevance triage ----------

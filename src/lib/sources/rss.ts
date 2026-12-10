@@ -1,7 +1,7 @@
 import { XMLParser } from "fast-xml-parser";
 import { FEEDS, type FeedSource } from "../config";
 import { canonicalUrl, decodeEntities, stripHtml, truncate } from "../text";
-import { BROWSER_UA, fetchWithTimeout, type ConnectorResult, type RawItem } from "./types";
+import { BROWSER_UA, fetchWithTimeout, sleep, type ConnectorResult, type RawItem } from "./types";
 
 const parser = new XMLParser({
   ignoreAttributes: false,
@@ -92,22 +92,31 @@ export function parseFeed(xml: string, feed: FeedSource): RawItem[] {
 export async function fetchFeeds(feeds: FeedSource[] = FEEDS): Promise<ConnectorResult> {
   const start = Date.now();
   const res: ConnectorResult = { items: [], ok: 0, failed: 0, errors: [], ms: 0 };
-  await Promise.all(
-    feeds.map(async (feed) => {
-      try {
-        const r = await fetchWithTimeout(feed.url, {
-          headers: { "User-Agent": BROWSER_UA, Accept: "application/rss+xml, application/xml, text/xml, */*" },
-        });
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
-        const items = parseFeed(await r.text(), feed);
-        res.items.push(...items);
-        res.ok++;
-      } catch (e) {
-        res.failed++;
-        res.errors.push(`${feed.name}: ${(e as Error).message}`);
-      }
-    }),
-  );
+  const one = async (feed: FeedSource) => {
+    try {
+      const r = await fetchWithTimeout(feed.url, {
+        headers: { "User-Agent": BROWSER_UA, Accept: "application/rss+xml, application/xml, text/xml, */*" },
+      });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const items = parseFeed(await r.text(), feed);
+      res.items.push(...items);
+      res.ok++;
+    } catch (e) {
+      res.failed++;
+      res.errors.push(`${feed.name} (${feed.desk}): ${(e as Error).message}`);
+    }
+  };
+  // Publisher feeds are independent hosts: fetch in parallel. Google News returns 429
+  // when its search feeds arrive as a burst, so those go one at a time, ~1.5 s apart,
+  // alongside the publisher fetches.
+  const gnews = feeds.filter((f) => f.connector === "gnews");
+  const sequentialGnews = async () => {
+    for (const [i, f] of gnews.entries()) {
+      if (i > 0) await sleep(1500);
+      await one(f);
+    }
+  };
+  await Promise.all([...feeds.filter((f) => f.connector !== "gnews").map(one), sequentialGnews()]);
   res.ms = Date.now() - start;
   return res;
 }

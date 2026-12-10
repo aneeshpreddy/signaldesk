@@ -104,3 +104,7 @@ create table if not exists events (
 create index if not exists events_ts_idx on events (ts desc);
 create index if not exists events_type_ts_idx on events (type, ts desc);
 create index if not exists events_session_idx on events (session_id);
+
+-- Per-item embedding (unit-normalised), kept so stories can be re-clustered or
+-- matched member-by-member without spending embedding quota again.
+alter table items add column if not exists embedding real[];

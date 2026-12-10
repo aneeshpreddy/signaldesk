@@ -2,7 +2,10 @@
 
 const BASE = "https://generativelanguage.googleapis.com/v1beta";
 
-export const GEMINI_MODEL = () => process.env.GEMINI_MODEL || "gemini-2.5-flash-lite";
+// Checked 2026-12-10: gemini-2.5-* is closed to new keys; 3.5-flash-lite works with JSON schema.
+export const GEMINI_MODEL = () => process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+// Used when the primary model is overloaded (503) or unavailable (404).
+export const GEMINI_FALLBACK_MODEL = () => process.env.GEMINI_FALLBACK_MODEL || "gemini-flash-lite-latest";
 export const EMBED_MODEL = () => process.env.GEMINI_EMBED_MODEL || "gemini-embedding-001";
 
 export class LlmStats {
@@ -36,20 +39,41 @@ async function post(path: string, body: unknown, attempt = 0): Promise<unknown> 
   throw new Error(`Gemini ${r.status}: ${text.slice(0, 200)}`);
 }
 
-export async function embed(texts: string[], dim: number, stats: LlmStats): Promise<number[][]> {
+/**
+ * Embeds texts in batches, pausing between batches to respect the per-minute quota.
+ * Returns vectors for a prefix of `texts`: if the quota is still exhausted after retries,
+ * it stops early and the caller leaves the remaining items for the next run.
+ */
+export async function embed(
+  texts: string[],
+  dim: number,
+  stats: LlmStats,
+  opts: { batch?: number; pauseMs?: number } = {},
+): Promise<number[][]> {
   const out: number[][] = [];
   const model = EMBED_MODEL();
-  for (let i = 0; i < texts.length; i += 100) {
-    const batch = texts.slice(i, i + 100);
+  const size = opts.batch ?? 90;
+  for (let i = 0; i < texts.length; i += size) {
+    if (i > 0) await new Promise((res) => setTimeout(res, opts.pauseMs ?? 61_000));
+    const batch = texts.slice(i, i + size);
     stats.embedCalls++;
-    const data = (await post(`models/${model}:batchEmbedContents`, {
-      requests: batch.map((t) => ({
-        model: `models/${model}`,
-        content: { parts: [{ text: t }] },
-        taskType: "CLUSTERING",
-        outputDimensionality: dim,
-      })),
-    })) as { embeddings: { values: number[] }[] };
+    let data: { embeddings: { values: number[] }[] };
+    try {
+      data = (await post(`models/${model}:batchEmbedContents`, {
+        requests: batch.map((t) => ({
+          model: `models/${model}`,
+          content: { parts: [{ text: t }] },
+          taskType: "CLUSTERING",
+          outputDimensionality: dim,
+        })),
+      })) as { embeddings: { values: number[] }[] };
+    } catch (e) {
+      if (out.length && /Gemini 429/.test(String(e))) {
+        stats.errors.push(`embed stopped early at ${out.length}/${texts.length}: quota`);
+        break;
+      }
+      throw e;
+    }
     for (const e of data.embeddings) out.push(normalize(e.values));
   }
   return out;
@@ -62,7 +86,7 @@ export async function generateJson<T>(
   stats: LlmStats,
 ): Promise<T> {
   stats.calls++;
-  const data = (await post(`models/${GEMINI_MODEL()}:generateContent`, {
+  const body = {
     systemInstruction: { parts: [{ text: system }] },
     contents: [{ role: "user", parts: [{ text: prompt }] }],
     generationConfig: {
@@ -70,7 +94,17 @@ export async function generateJson<T>(
       responseMimeType: "application/json",
       responseSchema: schema,
     },
-  })) as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
+  };
+  type Resp = { candidates?: { content?: { parts?: { text?: string }[] } }[] };
+  let data: Resp;
+  try {
+    data = (await post(`models/${GEMINI_MODEL()}:generateContent`, body)) as Resp;
+  } catch (e) {
+    const fb = GEMINI_FALLBACK_MODEL();
+    if (!/Gemini (404|503)/.test(String(e)) || fb === GEMINI_MODEL()) throw e;
+    stats.calls++;
+    data = (await post(`models/${fb}:generateContent`, body)) as Resp;
+  }
   const text = data.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
   try {
     return JSON.parse(text) as T;
