@@ -109,6 +109,7 @@ export const PIPELINE = {
   // Gemini free tier: 100 embed requests/min, and every text in a batch counts as one.
   // Each run embeds at most maxEmbedPerRun unclustered items (newest first); the rest
   // stay queued for the next run.
-  embedBatch: 90,
-  maxEmbedPerRun: 180,
+  // Measured: a second 90-item batch 61 s after the first still hit the minute quota.
+  embedBatch: 80,
+  maxEmbedPerRun: 160,
 };

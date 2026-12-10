@@ -36,7 +36,9 @@ async function post(path: string, body: unknown, attempt = 0): Promise<unknown> 
     await new Promise((res) => setTimeout(res, wait));
     return post(path, body, attempt + 1);
   }
-  throw new Error(`Gemini ${r.status}: ${text.slice(0, 200)}`);
+  // Surface which quota was hit (per-minute vs per-day) so the admin log can tell them apart.
+  const quota = text.match(/"quotaId":\s*"([^"]+)"/)?.[1];
+  throw new Error(`Gemini ${r.status}${quota ? ` [${quota}]` : ""}: ${text.slice(0, 200)}`);
 }
 
 /**
@@ -54,7 +56,7 @@ export async function embed(
   const model = EMBED_MODEL();
   const size = opts.batch ?? 90;
   for (let i = 0; i < texts.length; i += size) {
-    if (i > 0) await new Promise((res) => setTimeout(res, opts.pauseMs ?? 61_000));
+    if (i > 0) await new Promise((res) => setTimeout(res, opts.pauseMs ?? 65_000));
     const batch = texts.slice(i, i + size);
     stats.embedCalls++;
     let data: { embeddings: { values: number[] }[] };
@@ -69,7 +71,8 @@ export async function embed(
       })) as { embeddings: { values: number[] }[] };
     } catch (e) {
       if (out.length && /Gemini 429/.test(String(e))) {
-        stats.errors.push(`embed stopped early at ${out.length}/${texts.length}: quota`);
+        const quota = String(e).match(/\[([A-Za-z]+)\]/)?.[1] ?? "quota";
+        stats.errors.push(`embed stopped early at ${out.length}/${texts.length}: ${quota}`);
         break;
       }
       throw e;
