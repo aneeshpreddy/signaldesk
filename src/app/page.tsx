@@ -119,8 +119,8 @@ export default async function Home({ searchParams }: { searchParams: Promise<SP>
         )}
       </div>
 
-      <div className="mt-5 grid lg:grid-cols-[minmax(0,1fr)_300px] gap-8">
-        <div className="space-y-4">
+      <div className="mt-5 grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_300px] gap-8">
+        <div className="space-y-4 min-w-0">
           {filters.q && <p className="text-sm text-muted">{stories.length} result{stories.length === 1 ? "" : "s"} for “{filters.q}”</p>}
           {!lead && (
             <div className="bg-card border border-line rounded-xl p-8 text-center text-ink-2">
@@ -130,7 +130,7 @@ export default async function Home({ searchParams }: { searchParams: Promise<SP>
             </div>
           )}
           {lead && <StoryCard s={lead} lead />}
-          <div className="grid md:grid-cols-2 gap-4 items-start">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
             {rest.map((s) => <StoryCard key={s.id} s={s} />)}
           </div>
         </div>

@@ -50,10 +50,12 @@ export function parseFeed(xml: string, feed: FeedSource): RawItem[] {
     let sourceName = feed.name;
     if (feed.connector === "gnews") {
       // Google News: "Headline - Publisher" plus <source url="...">Publisher</source>
-      const pub = stripHtml(text(it.source));
+      let pub = stripHtml(text(it.source));
       if (pub) {
-        sourceName = pub;
         if (title.endsWith(` - ${pub}`)) title = title.slice(0, -(pub.length + 3));
+        // Some publishers are listed by bare URL ("https://example.com/"): show the domain.
+        if (/^https?:\/\//i.test(pub)) pub = pub.replace(/^https?:\/\/(www\.)?/i, "").replace(/\/+$/, "");
+        sourceName = pub;
       }
     }
     const snippet = feed.connector === "gnews" ? "" : truncate(stripHtml(decodeEntities(text(it.description))), 600);

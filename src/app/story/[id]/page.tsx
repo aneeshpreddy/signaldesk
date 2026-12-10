@@ -86,7 +86,7 @@ export default async function StoryPage({ params }: { params: Promise<{ id: stri
                 <Link href={`/story/${r.id}`} data-ev="open_story" data-story={r.id} data-from="related" className="font-serif text-lg hover:underline underline-offset-2">
                   {r.headline}
                 </Link>
-                <p className="text-xs text-muted">{timeAgo(r.last_item_at)} · {r.source_count} sources</p>
+                <p className="text-xs text-muted">{timeAgo(r.last_item_at)} · {r.source_count} source{r.source_count === 1 ? "" : "s"}</p>
               </li>
             ))}
           </ul>

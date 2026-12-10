@@ -44,10 +44,10 @@ export function SourceList({ s, open = false }: { s: Story; open?: boolean }) {
     .filter(([, v]) => v.length);
   return (
     <details className="group mt-3 border-t border-line-2 pt-2" data-ev="expand_sources" data-story={s.id} open={open}>
-      <summary className="cursor-pointer select-none text-xs text-muted hover:text-ink inline-flex items-center gap-1">
+      <summary className="cursor-pointer select-none list-none text-xs text-muted hover:text-ink flex items-center gap-1 min-w-0">
         <span className="transition-transform group-open:rotate-90">›</span>
-        Original sources ({s.items.length})
-        <span className="hidden sm:inline">· {[...new Set(s.items.map((i) => i.source_name))].slice(0, 4).join(", ")}
+        <span className="shrink-0 whitespace-nowrap">Original sources ({s.items.length})</span>
+        <span className="truncate min-w-0">· {[...new Set(s.items.map((i) => i.source_name))].slice(0, 4).join(", ")}
           {s.source_count > 4 ? "…" : ""}</span>
       </summary>
       <div className="mt-2 space-y-3">
@@ -87,7 +87,7 @@ export default function StoryCard({ s, lead = false }: { s: Story; lead?: boolea
   const headline = s.headline || s.fallback_title;
   const summary = s.summary || s.fallback_snippet;
   return (
-    <article className={`bg-card border border-line rounded-xl p-4 sm:p-5 ${lead ? "sm:p-6" : ""}`}>
+    <article className={`min-w-0 [overflow-wrap:anywhere] bg-card border border-line rounded-xl p-4 sm:p-5 ${lead ? "sm:p-6" : ""}`}>
       <Badges s={s} />
       <h2 className={`font-serif font-semibold tracking-tight mt-2 leading-snug ${lead ? "text-2xl sm:text-3xl" : "text-xl"}`}>
         <Link href={`/story/${s.id}`} data-ev="open_story" data-story={s.id} data-from="feed" className="hover:underline underline-offset-4 decoration-1">
