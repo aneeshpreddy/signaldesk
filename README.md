@@ -1,36 +1,42 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# SignalDesk
 
-## Getting Started
+A live news desk for **Geopolitics & Markets** (US–Iran–Iraq, sanctions, banks, energy, shipping) and **AI & Tech**.
+Every 15 minutes it pulls from X, Bluesky, publisher RSS feeds and Google News, merges duplicate coverage into one
+story, and writes a short neutral brief with links back to every original post and article.
 
-First, run the development server:
+- `/`: the public site. No sign-in.
+- `/story/:id`: a story with its timeline and every source.
+- `/admin`: analytics and pipeline health (password protected).
+- `/about`: how it works.
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+## Architecture
+
+```
+QStash (*/15) ─┐                         ┌─> Neon Postgres: items, clusters, ingest_runs, events
+GH Actions ────┼─> /api/ingest ──────────┤
+Admin button ──┘   1. fetch: RSS + Google News + Bluesky + X (TwitterAPI.io)
+                   2. drop stale and already-seen (canonical URL / tweet id)
+                   3. embed (gemini-embedding-001, 768-d)
+                   4. cluster: cosine >= 0.86 merge; 0.78–0.86 LLM confirms "same event?"
+                   5. LLM triage: off-topic clusters dropped, desk assigned
+                   6. LLM synthesis: headline, 2-sentence brief, bullets, impact line, category
+Browser ──> /api/track (sendBeacon) ──> events ──> /admin
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+- **One Next.js app** (App Router) on Vercel: the site, the admin page and the API routes.
+- **Lease lock** in Postgres, so overlapping triggers never run the pipeline twice.
+- **Analytics are first-party**: a random visitor ID in localStorage, a session ID that rotates after 30 minutes
+  idle, and dwell time counted only while the tab is visible (Page Visibility API). Events are sent with
+  `navigator.sendBeacon` on `visibilitychange` and `pagehide`, plus a 15-second heartbeat.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Running locally
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+```bash
+cp .env.example .env.local   # fill in the keys
+npm install
+npm run db:migrate           # create tables in Neon
+npm run ingest               # run one ingestion cycle from the CLI
+npm run dev
+```
 
-## Learn More
-
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Sources live in `src/lib/config.ts`. The pipeline is in `src/lib/ingest/pipeline.ts`.
