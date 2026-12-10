@@ -1,7 +1,7 @@
 import { XMLParser } from "fast-xml-parser";
 import { FEEDS, type FeedSource } from "../config";
 import { canonicalUrl, decodeEntities, stripHtml, truncate } from "../text";
-import { BROWSER_UA, fetchWithTimeout, sleep, type ConnectorResult, type RawItem } from "./types";
+import { BROWSER_UA, cleanImageUrl, fetchWithTimeout, sleep, type ConnectorResult, type RawItem } from "./types";
 
 const parser = new XMLParser({
   ignoreAttributes: false,
@@ -33,6 +33,29 @@ function parseDate(...cands: unknown[]): Date | null {
     if (!s) continue;
     const t = Date.parse(s);
     if (!Number.isNaN(t)) return new Date(t);
+  }
+  return null;
+}
+
+type Node = Record<string, unknown>;
+
+/** Image from media:content / media:thumbnail / image enclosure / first <img> in the body. */
+function feedImage(it: Node): string | null {
+  const attr = (x: unknown, k: string) => (x && typeof x === "object" ? (x as Node)[k] : undefined);
+  const media = [...arr(it["media:content"] as Node | Node[]), ...arr(it["media:group"] as Node | Node[]).flatMap((g) => arr(attr(g, "media:content") as Node | Node[]))];
+  // Prefer the widest image rendition.
+  const imgs = media
+    .filter((m) => !attr(m, "@_medium") || attr(m, "@_medium") === "image" || /image/.test(String(attr(m, "@_type") ?? "")))
+    .sort((a, b) => Number(attr(b, "@_width") ?? 0) - Number(attr(a, "@_width") ?? 0));
+  const cands: unknown[] = [
+    ...imgs.map((m) => attr(m, "@_url")),
+    ...arr(it["media:thumbnail"] as Node | Node[]).map((m) => attr(m, "@_url")),
+    ...arr(it.enclosure as Node | Node[]).filter((e) => /image/.test(String(attr(e, "@_type") ?? ""))).map((e) => attr(e, "@_url")),
+    String(text(it["content:encoded"]) || text(it.description) || text(it.content) || "").match(/<img[^>]+src=["']([^"']+)["']/i)?.[1],
+  ];
+  for (const c of cands) {
+    const u = cleanImageUrl(c);
+    if (u && !/\.(gif|svg)(\?|$)/i.test(u) && !/(pixel|tracking|feedburner|1x1)/i.test(u)) return u;
   }
   return null;
 }
@@ -69,6 +92,7 @@ export function parseFeed(xml: string, feed: FeedSource): RawItem[] {
       snippet,
       publishedAt: parseDate(it.pubDate, it["dc:date"], it.published),
       desk: feed.desk,
+      imageUrl: feed.connector === "gnews" ? null : feedImage(it),
     });
   }
 
@@ -86,6 +110,7 @@ export function parseFeed(xml: string, feed: FeedSource): RawItem[] {
       snippet: truncate(stripHtml(decodeEntities(text(e.summary) || text(e.content))), 600),
       publishedAt: parseDate(e.published, e.updated),
       desk: feed.desk,
+      imageUrl: feedImage(e),
     });
   }
   return out;

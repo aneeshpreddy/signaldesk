@@ -108,3 +108,18 @@ create index if not exists events_session_idx on events (session_id);
 -- Per-item embedding (unit-normalised), kept so stories can be re-clustered or
 -- matched member-by-member without spending embedding quota again.
 alter table items add column if not exists embedding real[];
+
+-- Redesign (2026-12-10): cover images and topic tags. Additive only.
+-- Publisher image carried by the feed / Bluesky link card / X media / og:image.
+alter table items add column if not exists image_url text;
+-- Topic tags (1-3 named entities or themes) written by the summarizer; drive trending + topic pages.
+alter table clusters add column if not exists topics jsonb not null default '[]';
+alter table clusters add column if not exists topics_tagged boolean not null default false;
+-- Optional stock image (Pexels) for stories without a publisher image. Always illustrative.
+alter table clusters add column if not exists image_url text;
+alter table clusters add column if not exists image_source text;        -- 'pexels'
+alter table clusters add column if not exists image_credit text;        -- photographer name
+alter table clusters add column if not exists image_credit_url text;    -- photographer / photo page
+alter table clusters add column if not exists image_illustrative boolean not null default false;
+alter table clusters add column if not exists og_checked boolean not null default false; -- og:image lookup attempted
+create index if not exists clusters_topics_idx on clusters using gin (topics);

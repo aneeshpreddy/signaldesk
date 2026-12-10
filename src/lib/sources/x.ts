@@ -1,7 +1,7 @@
 import { X_HANDLES, type Desk } from "../config";
 import { kvGet, kvSet } from "../kv";
 import { decodeEntities, truncate } from "../text";
-import { fetchWithTimeout, sleep, type ConnectorResult, type RawItem } from "./types";
+import { cleanImageUrl, fetchWithTimeout, sleep, type ConnectorResult, type RawItem } from "./types";
 
 // X ingestion without the official paid API.
 // Primary: TwitterAPI.io advanced search, one grouped `from:` query per desk with
@@ -21,6 +21,7 @@ interface ApiTweet {
   isReply?: boolean;
   author?: { userName?: string; name?: string };
   retweeted_tweet?: unknown;
+  extendedEntities?: { media?: { type?: string; media_url_https?: string }[] };
 }
 
 function cleanTweetText(t: string) {
@@ -45,6 +46,7 @@ function toItem(t: ApiTweet, desk: Desk): RawItem | null {
     snippet: truncate(text, 600),
     publishedAt: new Date(t.createdAt),
     desk,
+    imageUrl: cleanImageUrl(t.extendedEntities?.media?.find((m) => m.type === "photo")?.media_url_https),
   };
 }
 

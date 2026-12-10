@@ -6,6 +6,7 @@ import { fetchFeeds } from "../sources/rss";
 import type { ConnectorResult, RawItem } from "../sources/types";
 import { fetchX } from "../sources/x";
 import { truncate } from "../text";
+import { findOgImages, findStockImages, normalizeTopics, tagTopics, TOPIC_RULES } from "./enrich";
 
 // One ingestion cycle:
 //   fetch (RSS + Google News + Bluesky + X) -> drop stale / already-seen
@@ -26,6 +27,7 @@ export interface RunResult {
   ms: number;
   connectors: Record<string, Omit<ConnectorResult, "items"> & { count: number }>;
   errors: string[];
+  enrich?: { topics: number; ogImages: number; stockImages: number };
 }
 
 const TIME_BUDGET_MS = 230_000; // stay well inside Vercel's 300 s limit
@@ -98,19 +100,22 @@ export async function runIngest(trigger: string, opts: { summaryLimit?: number }
     // ---------- 3. Insert, keeping only rows we have never seen ----------
     const inserted = fresh.length
       ? ((await sql.query(
-          `insert into items (uid, kind, connector, source_name, url, title, snippet, published_at, desk, run_id)
-           select u, k, c, s, l, t, sn, p, d, $10 from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[],
-             $6::text[], $7::text[], $8::timestamptz[], $9::text[]) as x(u, k, c, s, l, t, sn, p, d)
-           on conflict (uid) do nothing returning id`,
+          `insert into items (uid, kind, connector, source_name, url, title, snippet, published_at, desk, run_id, image_url)
+           select u, k, c, s, l, t, sn, p, d, $10, im from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[],
+             $6::text[], $7::text[], $8::timestamptz[], $9::text[], $11::text[]) as x(u, k, c, s, l, t, sn, p, d, im)
+           on conflict (uid) do update set image_url = coalesce(items.image_url, excluded.image_url)
+             where items.image_url is null and excluded.image_url is not null
+           returning id, (xmax = 0) as inserted`,
           [
             fresh.map((i) => i.uid), fresh.map((i) => i.kind), fresh.map((i) => i.connector),
             fresh.map((i) => i.sourceName), fresh.map((i) => i.url), fresh.map((i) => i.title),
             fresh.map((i) => i.snippet), fresh.map((i) => i.publishedAt!.toISOString()),
-            fresh.map((i) => i.desk), runId,
+            fresh.map((i) => i.desk), runId, fresh.map((i) => i.imageUrl ?? null),
           ],
-        )) as { id: string }[])
+        )) as { id: string; inserted: boolean }[])
       : [];
-    result.newItems = inserted.length;
+    // Upserts that only backfilled an image are not new items.
+    result.newItems = inserted.filter((r) => r.inserted).length;
 
     // ---------- 4. Embed + cluster ----------
     // Work queue = every fresh item not yet in a story (not just this run's inserts),
@@ -245,6 +250,13 @@ export async function runIngest(trigger: string, opts: { summaryLimit?: number }
     // ---------- 7. Summaries ----------
     if (Date.now() - t0 < TIME_BUDGET_MS)
       result.summarized = await summarize(stats, result.errors, t0, opts.summaryLimit ?? PIPELINE.maxSummariesPerRun);
+
+    // ---------- 8. Enrichment: topic backfill, publisher og:image, optional stock photo ----------
+    const enrich = { topics: 0, ogImages: 0, stockImages: 0 };
+    if (Date.now() - t0 < TIME_BUDGET_MS) enrich.topics = await tagTopics(stats, result.errors);
+    if (Date.now() - t0 < TIME_BUDGET_MS + 30_000) enrich.ogImages = await findOgImages(result.errors);
+    if (Date.now() - t0 < TIME_BUDGET_MS + 30_000) enrich.stockImages = await findStockImages(result.errors);
+    result.enrich = enrich;
   } catch (e) {
     result.status = "error";
     result.errors.push(`[fatal] ${(e as Error).stack ?? e}`);
@@ -252,7 +264,11 @@ export async function runIngest(trigger: string, opts: { summaryLimit?: number }
     result.llmCalls = stats.calls + stats.embedCalls;
     result.ms = Date.now() - t0;
     if (result.status !== "error" && result.errors.length) result.status = "partial";
-    const connectors = { ...result.connectors, _llm: { calls: stats.calls, embedCalls: stats.embedCalls, triaged: result.triaged } };
+    const connectors = {
+      ...result.connectors,
+      _llm: { calls: stats.calls, embedCalls: stats.embedCalls, triaged: result.triaged },
+      ...(result.enrich ? { _enrich: result.enrich } : {}),
+    };
     await sql`
       update ingest_runs set finished_at = now(), status = ${result.status}, fetched = ${result.fetched},
         new_items = ${result.newItems}, new_clusters = ${result.newClusters}, merged = ${result.merged},
@@ -350,6 +366,7 @@ interface Synth {
   impact: string;
   category: string;
   importance: number;
+  topics: string[];
 }
 
 async function summarize(stats: LlmStats, errors: string[], t0: number, limit: number): Promise<number> {
@@ -395,7 +412,8 @@ async function summarize(stats: LlmStats, errors: string[], t0: number, limit: n
           "2 sentences. bullets: 2-3 short key facts not already in the summary. impact: ONE sentence — for desk=geo the " +
           "financial / institutional / market consequence (banks, sanctions compliance, oil, shipping, currencies), for " +
           "desk=tech why it matters to builders, companies or the AI field. Use an empty string if the items give no basis. " +
-          "category: one of the allowed categories for that story's desk. importance: 1 (minor) to 5 (major global significance).",
+          "category: one of the allowed categories for that story's desk. importance: 1 (minor) to 5 (major global significance). " +
+          TOPIC_RULES,
         prompt,
         {
           type: "OBJECT",
@@ -412,8 +430,9 @@ async function summarize(stats: LlmStats, errors: string[], t0: number, limit: n
                   impact: { type: "STRING" },
                   category: { type: "STRING" },
                   importance: { type: "INTEGER" },
+                  topics: { type: "ARRAY", items: { type: "STRING" } },
                 },
-                required: ["id", "headline", "summary", "bullets", "impact", "category", "importance"],
+                required: ["id", "headline", "summary", "bullets", "impact", "category", "importance", "topics"],
               },
             },
           },
@@ -432,12 +451,14 @@ async function summarize(stats: LlmStats, errors: string[], t0: number, limit: n
           impact: (s.impact ?? "").trim(),
           category: s.category,
           importance: Math.max(1, Math.min(5, Math.round(s.importance || 2))),
+          topics: normalizeTopics(s.topics),
         }));
       if (rows.length) {
         await sql.query(
           `update clusters c set headline = r.headline, summary = r.summary, bullets = r.bullets, impact = r.impact,
-             category = r.category, importance = r.importance, needs_summary = false, summarized_at = now()
-           from jsonb_to_recordset($1::jsonb) as r(id bigint, headline text, summary text, bullets jsonb, impact text, category text, importance int)
+             category = r.category, importance = r.importance, needs_summary = false, summarized_at = now(),
+             topics = r.topics, topics_tagged = true
+           from jsonb_to_recordset($1::jsonb) as r(id bigint, headline text, summary text, bullets jsonb, impact text, category text, importance int, topics jsonb)
            where c.id = r.id`,
           [JSON.stringify(rows)],
         );

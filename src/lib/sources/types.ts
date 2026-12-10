@@ -10,6 +10,19 @@ export interface RawItem {
   snippet: string;
   publishedAt: Date | null;
   desk: Desk;
+  /** Publisher-supplied image (feed media, Bluesky link card, X photo). Never fetched or rehosted by us. */
+  imageUrl?: string | null;
+}
+
+/** Accept only absolute http(s) image URLs; upgrade known low-res CDN variants. */
+export function cleanImageUrl(u: unknown): string | null {
+  if (typeof u !== "string") return null;
+  let s = u.trim().replace(/&amp;/g, "&");
+  if (s.startsWith("//")) s = `https:${s}`;
+  if (!/^https?:\/\//i.test(s) || s.length > 1000) return null;
+  // BBC ichef serves 240px in feeds; the same path serves wider renditions.
+  s = s.replace(/(ichef\.bbci\.co\.uk\/(?:ace\/)?(?:standard|news)\/)\d+\//, "$1976/");
+  return s.replace(/^http:\/\//i, "https://");
 }
 
 export interface ConnectorResult {

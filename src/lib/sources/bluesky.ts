@@ -1,6 +1,6 @@
 import { BLUESKY_HANDLES } from "../config";
 import { stripHtml, truncate } from "../text";
-import { fetchWithTimeout, type ConnectorResult } from "./types";
+import { cleanImageUrl, fetchWithTimeout, type ConnectorResult } from "./types";
 
 // Public AppView: unauthenticated reads, no key. We poll curated newsroom accounts.
 const BASE = "https://public.api.bsky.app/xrpc/app.bsky.feed.getAuthorFeed";
@@ -12,7 +12,11 @@ interface BskyFeedItem {
     indexedAt: string;
     author: { handle: string; displayName?: string };
     record: { text?: string; createdAt?: string };
-    embed?: { external?: { uri: string; title?: string; description?: string } };
+    // app.bsky.embed.external#view carries the publisher's link-card image on Bluesky's CDN.
+    embed?: {
+      external?: { uri: string; title?: string; description?: string; thumb?: string };
+      images?: { fullsize?: string; thumb?: string }[];
+    };
   };
 }
 
@@ -44,6 +48,7 @@ export async function fetchBluesky(): Promise<ConnectorResult> {
             snippet: truncate([postText, stripHtml(ext?.description || "")].filter(Boolean).join(" — "), 600),
             publishedAt: new Date(p.record.createdAt || p.indexedAt),
             desk,
+            imageUrl: cleanImageUrl(ext?.thumb ?? p.embed?.images?.[0]?.fullsize),
           });
         }
         res.ok++;

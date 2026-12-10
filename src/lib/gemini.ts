@@ -70,7 +70,9 @@ export async function embed(
         })),
       })) as { embeddings: { values: number[] }[] };
     } catch (e) {
-      if (out.length && /Gemini 429/.test(String(e))) {
+      // Quota exhausted: return what we have (possibly nothing). Un-embedded items stay queued for the next run,
+      // and the rest of the run (triage, summaries, enrichment) still proceeds.
+      if (/Gemini 429/.test(String(e))) {
         const quota = String(e).match(/\[([A-Za-z]+)\]/)?.[1] ?? "quota";
         stats.errors.push(`embed stopped early at ${out.length}/${texts.length}: ${quota}`);
         break;
