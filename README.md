@@ -19,6 +19,46 @@ story, and writes an editorial briefing (a Quick Brief and a cited Full Story) w
 - `/admin`: analytics and pipeline health (password protected).
 - `/about`: how it works.
 
+## Status (10 December 2026)
+
+Production-ready and live. Last full check: 10 Dec 2026 on the live site, the local production build
+(`next build` + `next start`) and the dev server (`next dev`).
+
+**Verified working**
+- **Pages:** 30 page types at phone, tablet and desktop widths (375, 768, 1440 px), in light and dark themes. No
+  console errors, hydration warnings, broken images or horizontal overflow. A 220-page crawl of the live site returns
+  200 everywhere except the expected redirects and a test 404; median response 234 ms, slowest 647 ms.
+- **Reader features:** saved stories, recently viewed, following, reading preferences, theme (persists across
+  reloads), search with desk, time-window and sort filters, the mobile menu (focus handling, Escape) and the
+  collapsible sidebar.
+- **Story pages:** the Quick Brief / Full Story switch. Every citation anchor resolves, and every source link is
+  https and opens safely in a new tab.
+- **News pipeline:** runs every 15 minutes (QStash). Every visible story has an AI summary, and about 44% carry a
+  validated publisher photo; the rest show the desk illustration.
+- **Market data:** 12 instruments shown. `npm run market:verify` checks every value and timestamp against the
+  provider and passes 24/24.
+- **Admin:** login, data-health dashboard and retry buttons. Unauthenticated calls to admin and ingest endpoints are
+  refused.
+- **Code health:** lint and type check clean; `npm test` passes 37/37.
+
+**Needs credentials, a subscription or permission** (built where possible, switched off until then)
+- **Indian and global indices:** Sensex, Nifty 50, Nifty Bank, India VIX, FTSE 100 and Nikkei 225 need a Twelve Data
+  plan with display rights plus exchange approval. The adapter is built and off. S&P 500, Nasdaq and Dow need a
+  separate licence. See [Market data](#market-data).
+- **Indian gold and silver rates (IBJA):** need IBJA's written permission.
+- **Gemini embeddings:** the free-tier embedding quota is usually exhausted. The pipeline carries on without
+  embeddings (marked `partial`): word overlap plus an LLM check groups and merges stories instead, at higher LLM cost.
+  A paid tier makes grouping more complete.
+- **Stock photos (optional):** a free Unsplash key (`UNSPLASH_ACCESS_KEY`) adds labelled stock photos for stories with
+  no usable publisher image. Pexels has paused new keys.
+
+**Known limitations**
+- Briefings are written from headlines and publisher descriptions, not full article text.
+- Gold and silver show no daily change until a full previous day of prices has been recorded.
+- An old link to a story that was merged into another redirects in the browser (meta refresh), not with an HTTP 308,
+  because story pages stream.
+- Gemini sometimes returns temporary "high demand" errors. Summaries then catch up on later runs.
+
 ## Taxonomy
 
 `src/lib/taxonomy.ts` is the single definition of the 7 desks and 79 subcategories (stable ids = URL paths,
@@ -142,7 +182,8 @@ Admin button ──┘   1. fetch: RSS + Google News + Bluesky + X (TwitterAPI.i
                    3. embed (gemini-embedding-001, 768-d)
                    4. cluster: cosine >= 0.93 merge; 0.87–0.93 LLM confirms "same event?"
                       (no embedding quota left: word-overlap shortlist + LLM decides)
-                   5. consolidate stories that split across runs
+                   5. consolidate stories that split across runs (close embeddings, or
+                      shared headline words when a story has none; the LLM confirms each merge)
                    6. LLM triage: off-topic clusters dropped, desk assigned
                    7. LLM synthesis: headline, 2-sentence summary, bullets, impact, category
                    8. editorial briefings: Quick Brief + Full Story per story (below)
@@ -160,6 +201,26 @@ Browser ──> /api/track (sendBeacon) ──> events ──> /admin
 - **Personalisation is local**: saved stories (`sd_saved`), recently viewed (`sd_recent`), preferences
   (`sd_prefs`), follows (`sd_follow`) and theme live in localStorage. The follow list is sent with the request
   for `/api/following` and not stored. `/preferences` resets them or clears all SignalDesk data from the browser.
+
+## Security and deployment
+
+- **Region:** `vercel.json` runs the functions in `sin1` (Singapore), next to the Neon database
+  (`ap-southeast-1`). Running them in the default US region added about a second to every page.
+- **Secrets:** only server-side environment variables (see `.env.example`); none are `NEXT_PUBLIC_`, none are in the
+  repository, and the browser never calls a provider directly. Provider errors are logged with keys redacted.
+- **Ingest** (`/api/ingest`) accepts only a valid QStash signature, `Authorization: Bearer $CRON_SECRET`, or an admin
+  session.
+- **Admin:**
+  - Sessions are an HMAC-signed, httpOnly, SameSite cookie with a 7-day expiry, compared in constant time.
+  - Sign-in is refused for 15 minutes after 8 failed attempts from one IP (`admin_login_failures`).
+- **Headers on every response:** `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `X-Frame-Options: DENY`, and a
+  CSP limited to `frame-ancestors`, `base-uri`, `form-action` and `object-src`. A full script/image CSP isn't set,
+  because photos are hotlinked from many publisher CDNs and the theme script runs inline before paint.
+- **Untrusted input:**
+  - Feed items need an http(s) link.
+  - Image and page fetches refuse private, loopback and internal addresses.
+  - SQL is parameterised throughout.
+  - Public endpoints (`/api/track`, `/api/following`, `/api/images/report`) validate and cap their input.
 
 ## Editorial briefings
 
@@ -196,5 +257,17 @@ npm run db:migrate           # create tables in Neon
 npm run ingest               # run one ingestion cycle from the CLI
 npm run dev
 ```
+
+Checks before deploying:
+
+```bash
+npm run lint && npx tsc --noEmit
+npm test                     # unit tests (briefings, taxonomy, images, market)
+npm run build                # production build
+npm run market:verify        # live market values against their providers
+```
+
+Pushing to `main` deploys to Vercel. Set the same environment variables there as in `.env.local`. The 15-minute
+ingest schedule is a QStash schedule pointing at `/api/ingest`.
 
 Sources live in `src/lib/config.ts`. The pipeline is in `src/lib/ingest/pipeline.ts`.
