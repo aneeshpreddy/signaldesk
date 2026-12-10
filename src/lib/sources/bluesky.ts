@@ -1,6 +1,6 @@
 import { BLUESKY_HANDLES } from "../config";
 import { stripHtml, truncate } from "../text";
-import { fetchWithTimeout, type ConnectorResult, type RawItem } from "./types";
+import { fetchWithTimeout, type ConnectorResult } from "./types";
 
 // Public AppView: unauthenticated reads, no key. We poll curated newsroom accounts.
 const BASE = "https://public.api.bsky.app/xrpc/app.bsky.feed.getAuthorFeed";

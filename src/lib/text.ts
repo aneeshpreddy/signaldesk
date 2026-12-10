@@ -71,3 +71,8 @@ export function formatDuration(ms: number | null | undefined): string {
   if (m < 60) return r ? `${m}m ${r}s` : `${m}m`;
   return `${Math.floor(m / 60)}h ${m % 60}m`;
 }
+
+/** Minutes elapsed since an ISO timestamp (Infinity if missing). */
+export function minutesSince(iso: string | null | undefined): number {
+  return iso ? (Date.now() - Date.parse(iso)) / 60000 : Infinity;
+}
