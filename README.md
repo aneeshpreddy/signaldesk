@@ -19,7 +19,7 @@ GH Actions ────┼─> /api/ingest ──────────┤
 Admin button ──┘   1. fetch: RSS + Google News + Bluesky + X (TwitterAPI.io)
                    2. drop stale and already-seen (canonical URL / tweet id)
                    3. embed (gemini-embedding-001, 768-d)
-                   4. cluster: cosine >= 0.86 merge; 0.78–0.86 LLM confirms "same event?"
+                   4. cluster: cosine >= 0.93 merge; 0.87–0.93 LLM confirms "same event?"
                    5. LLM triage: off-topic clusters dropped, desk assigned
                    6. LLM synthesis: headline, 2-sentence brief, bullets, impact line, category
 Browser ──> /api/track (sendBeacon) ──> events ──> /admin
