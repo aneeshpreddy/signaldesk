@@ -4,12 +4,20 @@ import { decodeEntities, truncate } from "../text";
 import { cleanImageUrl, fetchWithTimeout, sleep, type ConnectorResult, type RawItem } from "./types";
 
 // X ingestion without the official paid API.
-// Primary: TwitterAPI.io advanced search, one grouped `from:` query per desk with
-// `since_time` = last successful poll, so each cycle only pays for new tweets.
+// Primary: paid advanced search, one grouped `from:` query per desk with
+// `since_time` based on the last successful poll. The overlap may return duplicates.
 // Reposts and replies are dropped. If no key is configured we try X's public
 // syndication endpoint as a best-effort fallback (often rate-limited).
 
-const API = "https://api.twitterapi.io/twitter/tweet/advanced_search";
+export function xSearchSource(env: Record<string, string | undefined>) {
+  const key = env.BLIPBIRD_API_KEY?.trim();
+  if (key) return { provider: "blipbird" as const, key };
+  const legacy = env.TWITTERAPI_IO_KEY?.trim();
+  return legacy ? { provider: "twitterapi.io" as const, key: legacy } : null;
+}
+
+type SearchSource = NonNullable<ReturnType<typeof xSearchSource>>;
+
 const MAX_PAGES_PER_DESK = 3;
 const FREE_TIER_GAP_MS = 5200; // starter credits allow ~1 request / 5 s
 
@@ -67,7 +75,24 @@ function toItem(t: ApiTweet, desk: Desk): RawItem | null {
   };
 }
 
-async function searchDesk(desk: Desk, key: string, res: ConnectorResult, first: { v: boolean }) {
+export async function xSearchPage(source: SearchSource, query: string, cursor: string) {
+  const host = source.provider === "blipbird" ? "api.blipbird.com" : "api.twitterapi.io";
+  const params = new URLSearchParams({ queryType: "Latest", query });
+  if (cursor) params.set("cursor", cursor);
+  const r = await fetchWithTimeout(`https://${host}/twitter/tweet/advanced_search?${params}`, {
+    headers: { "X-API-Key": source.key },
+    redirect: "error",
+  }, 20000);
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  const data = (await r.json()) as { status?: string; tweets?: ApiTweet[]; has_next_page?: boolean; next_cursor?: string };
+  if (data?.status === "error" || !Array.isArray(data?.tweets)) throw new Error("Invalid X search response");
+  if (data.has_next_page && (!data.next_cursor || data.next_cursor === cursor)) {
+    throw new Error("Invalid X search cursor");
+  }
+  return data;
+}
+
+async function searchDesk(desk: Desk, source: SearchSource, res: ConnectorResult, first: { v: boolean }) {
   const stateKey = `x_since_${desk}`;
   const prev = await kvGet<number>(stateKey);
   const since = prev ?? Math.floor(Date.now() / 1000) - 6 * 3600; // first run: last 6h
@@ -79,10 +104,7 @@ async function searchDesk(desk: Desk, key: string, res: ConnectorResult, first: 
   for (let page = 0; page < MAX_PAGES_PER_DESK; page++) {
     if (!first.v) await sleep(FREE_TIER_GAP_MS);
     first.v = false;
-    const url = `${API}?queryType=Latest&query=${encodeURIComponent(query)}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`;
-    const r = await fetchWithTimeout(url, { headers: { "X-API-Key": key } }, 20000);
-    if (!r.ok) throw new Error(`HTTP ${r.status} ${(await r.text()).slice(0, 120)}`);
-    const data = (await r.json()) as { tweets?: ApiTweet[]; has_next_page?: boolean; next_cursor?: string };
+    const data = await xSearchPage(source, query, cursor);
     for (const t of data.tweets ?? []) {
       const it = toItem(t, desk);
       if (it) res.items.push(it);
@@ -128,20 +150,20 @@ async function syndication(handle: string, desk: Desk): Promise<RawItem[]> {
 export async function fetchX(): Promise<ConnectorResult> {
   const start = Date.now();
   const res: ConnectorResult = { items: [], ok: 0, failed: 0, errors: [], ms: 0 };
-  const key = process.env.TWITTERAPI_IO_KEY;
+  const source = xSearchSource(process.env);
 
-  if (key) {
+  if (source) {
     const first = { v: true };
     for (const desk of Object.keys(X_HANDLES) as Desk[]) {
       try {
-        await searchDesk(desk, key, res, first);
+        await searchDesk(desk, source, res, first);
         res.ok++;
       } catch (e) {
         res.failed++;
-        res.errors.push(`twitterapi.io ${desk}: ${(e as Error).message}`);
+        res.errors.push(`${source.provider} ${desk}: ${(e as Error).message}`);
       }
     }
-    res.note = "twitterapi.io";
+    res.note = source.provider;
   } else {
     // Rotate through a few handles per run to stay under the syndication rate limit.
     const all = (Object.entries(X_HANDLES) as [Desk, string[]][]).flatMap(([d, hs]) => hs.map((h) => [d, h] as const));
@@ -156,7 +178,7 @@ export async function fetchX(): Promise<ConnectorResult> {
         res.errors.push(`syndication @${h}: ${(e as Error).message}`);
       }
     }
-    res.note = "syndication fallback (no TWITTERAPI_IO_KEY)";
+    res.note = "syndication fallback (no paid X key)";
   }
   res.ms = Date.now() - start;
   return res;
